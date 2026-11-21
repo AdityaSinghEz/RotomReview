@@ -6,3 +6,5 @@
 .wxt/
 data/
 node_modules/
+
+.cph/
