@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PS Review</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --text: #1b1f24;
+        --muted: #5b6573;
+        --line: #d9dee5;
+        --accent: #2563eb;
+        --win: #15803d;
+        --loss: #b91c1c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #14181d;
+          --text: #e7ebf0;
+          --muted: #9aa5b3;
+          --line: #2a313a;
+          --accent: #60a5fa;
+          --win: #4ade80;
+          --loss: #f87171;
+        }
+      }
+      body { margin: 0; width: 360px; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+      main { padding: 12px 16px 16px; }
+      h1 { font-size: 16px; margin: 0 0 8px; }
+      select { margin: 10px 0 4px; width: 100%; padding: 4px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+      ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 360px; overflow-y: auto; }
+      li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+      .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+      .win { color: var(--win); font-weight: 600; }
+      .loss { color: var(--loss); font-weight: 600; }
+      .meta { color: var(--muted); font-size: 12px; }
+      button { margin-top: 4px; padding: 3px 8px; border: 1px solid var(--accent); background: transparent; color: var(--accent); border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
+      button[disabled] { border-color: var(--line); color: var(--muted); cursor: default; }
+      #open-review { margin: 0 0 8px; padding: 6px 10px; width: 100%; font-size: 13px; }
+      #empty { color: var(--muted); padding: 12px 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Your games</h1>
+      <button type="button" id="open-review">Open full review page</button>
+      <p class="meta">Every game is saved as you play it. A private replay is saved when a game ends, so keep the tab open for a few seconds.</p>
+      <select id="account" aria-label="Account" hidden></select>
+      <ul id="games"></ul>
+      <p id="empty" hidden>No games yet. Play a Random Battle with this extension on and it will appear here.</p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

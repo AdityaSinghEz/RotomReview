@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PS Review</title>
+    <style>
+      :root {
+        --bg: #ffffff; --panel: #f6f8fa; --text: #1b1f24; --muted: #5b6573; --line: #d9dee5;
+        --accent: #2563eb; --win: #15803d; --loss: #b91c1c; --tie: #a16207; --unknown: #8a94a3;
+        --you: #2563eb; --them: #d97706;
+        --best: #15803d; --good: #4d7c0f; --pred: #0e7490; --inacc: #a16207; --mistake: #c2410c; --blunder: #b91c1c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #14181d; --panel: #1b2027; --text: #e7ebf0; --muted: #9aa5b3; --line: #2a313a;
+          --accent: #60a5fa; --win: #4ade80; --loss: #f87171; --tie: #facc15; --unknown: #8a94a3;
+          --you: #60a5fa; --them: #fbbf24;
+          --best: #4ade80; --good: #a3e635; --pred: #22d3ee; --inacc: #facc15; --mistake: #fb923c; --blunder: #f87171;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+      header { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+      header h1 { font-size: 18px; margin: 0; }
+      header .spacer { flex: 1; }
+      select, button { font: inherit; padding: 4px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+      button { cursor: pointer; }
+      .layout { display: grid; grid-template-columns: 340px 1fr; min-height: calc(100vh - 62px); }
+      @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+      aside { border-right: 1px solid var(--line); padding: 14px 16px; overflow-y: auto; max-height: calc(100vh - 62px); }
+      main { padding: 16px 24px 40px; min-width: 0; }
+      .overview { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+      .overview .totals { color: var(--muted); font-size: 13px; }
+      .filters { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+      .filters button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+      ul { list-style: none; margin: 0; padding: 0; }
+      li.game { padding: 8px 10px; border: 1px solid transparent; border-bottom-color: var(--line); cursor: pointer; border-radius: 4px; }
+      li.game[aria-selected="true"] { background: var(--panel); border-color: var(--line); }
+      .row { display: flex; justify-content: space-between; gap: 8px; }
+      .meta { color: var(--muted); font-size: 12px; }
+      .win { color: var(--win); font-weight: 600; } .loss { color: var(--loss); font-weight: 600; }
+      .tie { color: var(--tie); font-weight: 600; } .unknown { color: var(--unknown); font-weight: 600; }
+      h2 { margin: 0 0 4px; font-size: 20px; }
+      .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0; }
+      .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+      .tile b { display: block; font-size: 18px; }
+      .tile span { color: var(--muted); font-size: 12px; }
+      .note { background: var(--panel); border-left: 3px solid var(--tie); padding: 8px 12px; margin: 10px 0; border-radius: 4px; }
+      .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin: 4px 0 12px; }
+      .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+      svg.chart { width: 100%; height: auto; max-width: 760px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+      svg .grid { stroke: var(--line); stroke-width: 1; } svg .axis { fill: var(--muted); font-size: 10px; }
+      svg .line { fill: none; stroke-width: 2.5; } svg .line.you { stroke: var(--you); } svg .line.them { stroke: var(--them); }
+      svg .mark { stroke: var(--bg); stroke-width: 1.5; } svg .mark.faint { fill: var(--loss); } svg .mark.tera { fill: #a855f7; }
+      svg .seg.win { fill: var(--win); } svg .seg.loss { fill: var(--loss); } svg .seg.tie { fill: var(--tie); } svg .seg.unknown { fill: var(--unknown); }
+      table { border-collapse: collapse; width: 100%; max-width: 900px; margin-top: 8px; }
+      th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      th { color: var(--muted); font-weight: 500; font-size: 12px; }
+      td.num { color: var(--muted); width: 48px; }
+      pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto; }
+      #empty { color: var(--muted); padding: 30px 0; }
+      h3 { margin: 22px 0 6px; font-size: 16px; }
+      h4 { margin: 14px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+      code { background: var(--panel); padding: 0 4px; border-radius: 3px; }
+      .mono { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; padding: 6px 14px; }
+      button[disabled] { opacity: 0.5; cursor: default; }
+      .engine { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 18px 16px; margin: 16px 0; }
+      .engine h3 { margin-top: 14px; }
+      .engine-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+      .engine .note { background: var(--bg); }
+      .engine .note.error { border-left-color: var(--loss); }
+      .engine details { margin: 10px 0 0; }
+      form.inline { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+      form.inline input { flex: 1; min-width: 260px; font: inherit; padding: 5px 8px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
+      progress { width: 100%; height: 14px; accent-color: var(--accent); }
+      .badge { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+      .badge.best { color: var(--best); } .badge.good { color: var(--good); } .badge.good-prediction { color: var(--pred); }
+      .badge.inaccuracy { color: var(--inacc); } .badge.mistake { color: var(--mistake); } .badge.blunder { color: var(--blunder); }
+      .badge.forced, .badge.unknown { color: var(--muted); }
+      .counts { margin: 4px 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+      .counts b { min-width: 42px; }
+      .verdict { margin-top: 4px; }
+      .move { font-weight: 500; }
+      .note-line { color: var(--muted); font-size: 12px; margin-top: 2px; }
+      .moments { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
+      .moment-list h4 { margin-top: 6px; }
+      .moment-list ul { padding-left: 16px; list-style: disc; }
+      .moment-list li { margin: 3px 0; font-size: 13px; }
+      svg .grid.mid { stroke: var(--muted); stroke-dasharray: 4 3; }
+      svg .eval-area { fill: var(--you); fill-opacity: 0.14; stroke: none; }
+      svg .mark.error { fill: var(--loss); } svg .mark.gift { fill: var(--win); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PS Review</h1>
+      <select id="account" aria-label="Account" hidden></select>
+      <span class="spacer"></span>
+      <button id="refresh" type="button">Refresh</button>
+    </header>
+    <div class="layout">
+      <aside>
+        <div class="overview" id="overview"></div>
+        <div class="filters" id="filters"></div>
+        <ul id="games"></ul>
+      </aside>
+      <main id="detail"><p id="empty">No games yet. Play a Random Battle with the extension on and it will appear here.</p></main>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
