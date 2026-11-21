@@ -32,3 +32,16 @@ export function versionFromInputLog(inputlog: string | undefined): SimVersion | 
 export function simFolderName(version: Pick<SimVersion, 'short'>): string {
   return `ps-sim-${version.short}`;
 }
+
+/**
+ * Keeps only the build whose commit hash starts with `prefix`.
+ *
+ * @param found - Builds keyed by their full commit hash, each entry carrying its {@link SimVersion}.
+ * @param prefix - The start of a commit hash, or `undefined` to keep every build.
+ * @returns The matching builds; none when the prefix is empty or matches nothing.
+ */
+export function onlyVersion<T extends { version: SimVersion }>(found: Map<string, T>, prefix: string | undefined): Map<string, T> {
+  if (prefix === undefined) return found;
+  const wanted = prefix.toLowerCase();
+  return new Map([...found].filter(([, entry]) => wanted !== '' && entry.version.full.startsWith(wanted)));
+}

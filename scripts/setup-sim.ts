@@ -6,12 +6,15 @@
  * ```
  * npm run sim:setup
  * npm run sim:setup -- --root ..
+ * npm run sim:setup -- --only de1cf598
  * ```
  *
  * Reads every replay in `data/raw`, collects the distinct Showdown builds named
  * in their input logs, and for each build that is not already present fetches
  * that commit from GitHub into `<root>/ps-sim-<first 8 characters>` and builds it.
  * Builds already present are left alone, so the command is safe to rerun.
+ * `--only` limits the work to one build, given by the start of its commit hash;
+ * the local helper uses it to build just the version one replay needs.
  *
  * Needs `git`, `node` and `npm` on the path, and network access to GitHub.
  */
@@ -21,7 +24,7 @@ import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { simFolderName, versionFromInputLog, type SimVersion } from '../lib/replay/version';
+import { onlyVersion, simFolderName, versionFromInputLog, type SimVersion } from '../lib/replay/version';
 
 const REPO_URL = 'https://github.com/smogon/pokemon-showdown.git';
 
@@ -52,14 +55,19 @@ async function main(): Promise<void> {
     options: {
       data: { type: 'string', default: 'data' },
       root: { type: 'string', default: '..' },
+      only: { type: 'string' },
     },
   });
   const rawDir = join(values.data ?? 'data', 'raw');
   const root = resolve(values.root ?? '..');
 
-  const versions = await collectVersions(rawDir);
+  const versions = onlyVersion(await collectVersions(rawDir), values.only);
   if (versions.size === 0) {
-    console.error(`No replays with an input log in ${rawDir}. Run: npm run replays:download -- --backfill`);
+    console.error(
+      values.only === undefined
+        ? `No replays with an input log in ${rawDir}. Run: npm run replays:download -- --backfill`
+        : `No saved replay in ${rawDir} was played on a Showdown build starting with ${values.only}.`,
+    );
     process.exitCode = 1;
     return;
   }
@@ -74,7 +82,9 @@ async function main(): Promise<void> {
     console.log(`${version.short}: ${games} games, building at ${dir}`);
     await mkdir(dir, { recursive: true });
     if (!existsSync(join(dir, '.git'))) run('git', ['init'], dir);
-    run('git', ['remote', 'add', 'origin', REPO_URL], dir);
+    // A folder left half-built by an earlier run already has the remote, and adding it again would fail.
+    const remotes = spawnSync('git', ['remote'], { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
+    if (!(remotes.stdout ?? '').split(/\r?\n/).includes('origin')) run('git', ['remote', 'add', 'origin', REPO_URL], dir);
     run('git', ['fetch', '--depth', '1', 'origin', version.full], dir);
     run('git', ['checkout', 'FETCH_HEAD'], dir);
     // Optional packages are database drivers the simulator does not need.

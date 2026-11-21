@@ -17,6 +17,15 @@
  *
  * Re-downloads saved replays that lack an input log (files saved by earlier
  * versions of this script did not keep it), so they can be re-simulated.
+ *
+ * ```
+ * npm run replays:download -- --replay https://replay.pokemonshowdown.com/gen9randombattle-2701773375
+ * ```
+ *
+ * Downloads one specific replay by link or id, for example one of your own
+ * games. Private replay links work too, because the secret part of the link is
+ * kept. The file is saved under its id, which is then what `--id` takes in the
+ * review commands.
  */
 
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -24,6 +33,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ReplayClient } from '../lib/replay/client';
 import { collectEntries } from '../lib/replay/collect';
+import { replayIdFromLink } from '../lib/replay/link';
 
 function numberOption(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -93,6 +103,7 @@ async function main(): Promise<void> {
       'delay-ms': { type: 'string', default: '1000' },
       out: { type: 'string', default: 'data' },
       backfill: { type: 'boolean', default: false },
+      replay: { type: 'string' },
     },
   });
 
@@ -100,6 +111,15 @@ async function main(): Promise<void> {
   await mkdir(rawDir, { recursive: true });
 
   const client = new ReplayClient({ delayMs: numberOption(values['delay-ms'], 1000) });
+  if (values.replay !== undefined) {
+    const id = replayIdFromLink(values.replay);
+    if (id === null) throw new Error(`Could not find a replay id in: ${values.replay}`);
+    const replay = await client.getReplay(id);
+    if (replay.inputlog === undefined) throw new Error('The replay service returned no input log, so this game cannot be re-simulated');
+    await writeFile(join(rawDir, `${id}.json`), JSON.stringify(replay));
+    console.log(`Saved ${id}. Review it with: npm run engine:review -- --id ${id} --python .venv\\Scripts\\python.exe`);
+    return;
+  }
   if (values.backfill === true) {
     await backfill(client, rawDir);
     return;
