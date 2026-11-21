@@ -22,8 +22,19 @@ export interface RawServerMessage {
   data: string;
 }
 
+/**
+ * A request, from the isolated world to the MAIN world, to type a command
+ * into a battle room as the player would, for example `/savereplay`.
+ */
+export interface SendCommandMessage {
+  source: typeof BRIDGE_SOURCE;
+  type: 'send';
+  roomId: string;
+  text: string;
+}
+
 /** All message shapes that may cross the world boundary. */
-export type BridgeMessage = RawServerMessage;
+export type BridgeMessage = RawServerMessage | SendCommandMessage;
 
 /**
  * Narrows an arbitrary `postMessage` payload to a {@link BridgeMessage}.
@@ -34,11 +45,28 @@ export type BridgeMessage = RawServerMessage;
  * @param value - The `MessageEvent.data` value to inspect.
  */
 export function isBridgeMessage(value: unknown): value is BridgeMessage {
+  return isRawMessage(value) || isSendMessage(value);
+}
+
+/** Narrows a payload to a raw server message. */
+export function isRawMessage(value: unknown): value is RawServerMessage {
   if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<BridgeMessage>;
+  const candidate = value as Partial<RawServerMessage>;
   return (
     candidate.source === BRIDGE_SOURCE &&
     candidate.type === 'raw' &&
     typeof candidate.data === 'string'
+  );
+}
+
+/** Narrows a payload to a request to send a command. */
+export function isSendMessage(value: unknown): value is SendCommandMessage {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<SendCommandMessage>;
+  return (
+    candidate.source === BRIDGE_SOURCE &&
+    candidate.type === 'send' &&
+    typeof candidate.roomId === 'string' &&
+    typeof candidate.text === 'string'
   );
 }

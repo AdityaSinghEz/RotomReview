@@ -104,3 +104,37 @@ export function waitForHost(
     poll();
   });
 }
+
+/**
+ * Types a command into a battle room as the player would.
+ *
+ * The Showdown client keeps its open rooms on the host object, and a room can
+ * send text to the server. Which shape the running client has is not
+ * guaranteed, so this tries the room's own `send` first and then the host's.
+ *
+ * @param host - The Showdown client host object.
+ * @param roomId - The room to send to, for example `battle-gen9randombattle-123`.
+ * @param text - The text to send, for example `/savereplay`.
+ * @returns `true` if a way to send was found and called, `false` otherwise.
+ */
+export function sendToRoom(host: unknown, roomId: string, text: string): boolean {
+  if (typeof host !== 'object' || host === null) return false;
+  const candidate = host as {
+    rooms?: Record<string, { send?: (text: string) => unknown } | undefined>;
+    send?: (text: string, roomId: string) => unknown;
+  };
+  try {
+    const room = candidate.rooms?.[roomId];
+    if (room && typeof room.send === 'function') {
+      room.send(text);
+      return true;
+    }
+    if (typeof candidate.send === 'function') {
+      candidate.send(text, roomId);
+      return true;
+    }
+  } catch {
+    // A failed send must never break the client.
+  }
+  return false;
+}
