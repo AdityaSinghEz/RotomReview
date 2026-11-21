@@ -1,6 +1,8 @@
 # PS Review
 
-A browser extension for [Pokemon Showdown](https://play.pokemonshowdown.com) that adds per-battle rating context and, in later phases, a performance review in the spirit of chess game analysis. Scope: Gen 9 Random Battles.
+A browser extension for [Pokemon Showdown](https://play.pokemonshowdown.com) that saves every Gen 9 Random Battle you play and reviews it in the spirit of chess game analysis: a verdict and score for every move, Terastallization graded separately, the moments you were read, and your win chance turn by turn. The grading is done by [poke-engine](https://github.com/pmariglia/poke-engine), the search engine behind the Foul Play bot. Scope: Gen 9 Random Battles, singles.
+
+The extension and its review page work in the browser. The engine needs Python and the Showdown simulator, so it runs through a small local helper (see [Review page and helper](#review-page-and-helper)).
 
 ## Status
 
@@ -14,6 +16,11 @@ When a battle ends, the console shows the full state and a turn-by-turn decision
 - Dataset pipeline (runs in Node, outside the browser): downloads public Gen 9 Random Battle replays, replays each log through the same battle recorder, and writes one compact record per game to `data/games.jsonl`.
 
 - Win-probability baseline: tracks every Pokemon's HP plus a few board features, fits a small logistic regression on recorded games, and prints a per-turn win curve for any game.
+- Engine review: re-simulates a game from its replay and grades every move with poke-engine (see [Judging with the engine behind Foul Play](#judging-with-the-engine-behind-foul-play)).
+- Game catalog and live saving: every game you play is saved as it is played, including forfeits, games you leave and private games with friends, with a private replay saved when the game ends.
+- Review page and local helper: a full-tab page with your record, the team-health chart, the turn table and the engine review.
+
+Not finished: the grades have not been checked against stronger players, so treat close calls as rough. A review takes about three minutes per game on one core. Games from before live saving was added have no log, and games without a saved replay cannot be reviewed by the engine. Hosting the engine so that Python is not needed, and an estimate of the rating a game looked like, are not built.
 
 ## Building a dataset
 
@@ -145,8 +152,13 @@ lib/protocol/parser.ts  ->  lib/battle/state.ts (BattleTracker)
 | `lib/model/split.ts` | Stable train/test split by game id |
 | `lib/model/curve.ts` | Per-turn win-probability curve for a game |
 | `lib/review/` | Review engine: legal choices, matrix-game solver, position scoring and grades |
+| `lib/review/review-data.ts` | Turns the engine's results for one game into the review the page shows |
+| `lib/archive/` | Saves each game's messages as it is played and keeps finished reviews |
+| `lib/catalog/` | The per-account game list, its records and the replay-save bookkeeping |
+| `lib/helper/` | The page-side client and the safety rules of the local helper |
+| `lib/ui/` | Chart drawing and the summary and verdict views used by the page |
 | `scripts/` | Command-line tools for downloading replays, building the dataset, training the model and re-simulating replays |
-| `entrypoints/` | Thin WXT wiring only; no business logic |
+| `entrypoints/` | WXT wiring and the popup and review pages; the logic they use is in `lib/` |
 
 `lib/` has no browser dependencies and is fully unit-tested.
 
@@ -158,6 +170,7 @@ npm run dev        # launches a dev browser with the extension loaded
 npm run typecheck
 npm test
 npm run build      # output in .output/chrome-mv3
+npm run helper     # the local helper the review page uses for the engine review
 npm run zip        # packaged for store upload
 ```
 
@@ -165,7 +178,13 @@ To load a build manually: open `chrome://extensions`, enable Developer mode, cho
 
 ## Privacy
 
-All processing happens locally in the browser. The extension requests no permissions and sends no data anywhere.
+The extension runs only on `https://play.pokemonshowdown.com/*` and requests two permissions, `storage` and `unlimitedStorage`, to keep your games on your own computer. It collects nothing for anyone else and has no server of its own.
+
+What is stored: the messages of each game you play, a list of those games, and the reviews you have run, all in the browser's extension storage on this device. Removing the extension deletes them.
+
+What leaves your computer: when a game you played ends, the extension asks Showdown to save a private replay by sending `/hidereplay` and `/savereplay` in that battle room. The replay is stored by Showdown, is not listed publicly and is reachable through its secret link, and anyone who has that link can open it. The engine review needs that replay. Nothing is sent to any other server.
+
+The review page talks to the local helper at `127.0.0.1`, which only answers requests from the extension. The helper downloads the replay from `replay.pokemonshowdown.com` to review it. A privacy policy is still to be written before any store release.
 
 ## Known limitations
 
@@ -174,6 +193,10 @@ All processing happens locally in the browser. The extension requests no permiss
 - Rejoining a battle room makes the server replay its log; the tracker resets that room's state on `|init|` so turns are not recorded twice.
 - Team HP assumes every unrevealed Pokemon is at full health and that the team size is the one the server announces. Revival Blessing is not handled: a revived Pokemon stays counted as fainted.
 - The rating-update parser targets the `|raw|` end-of-battle line format and should be re-verified against live battles.
+- A replay is saved only while the battle room is open, so keep the Showdown tab open for a few seconds after a game ends. A game you leave or forfeit and close at once may have no replay, and the engine cannot review it; the review page lets you paste a replay link or id for such a game.
+- What Showdown sends when you forfeit and exit has not been confirmed on live games.
+- The grades are the engine's opinion and have not been validated against stronger players. A search of about a thousand positions once took far longer than the per-game time suggests, which is not yet explained.
+- Only Gen 9 Random Battles (singles) are supported.
 
 ## Rollout evaluation
 
@@ -241,3 +264,7 @@ npm run helper -- --python .venv\Scripts\python.exe
 Then press **Run engine review** on a game that has a replay. The helper downloads the replay, builds the Showdown version it needs if that is missing, exports every turn, searches each position and sends the result back. The page shows the progress and keeps the finished review in the extension's storage, so it opens again without the helper. The review shows your chance of winning by turn, a verdict and score for every move of both players, the moves where you were read, and the costliest mistakes.
 
 The helper listens only on `127.0.0.1`, answers only requests that come from the extension, and accepts nothing but a replay id. It has not been checked against stronger players: treat the grades as the engine's opinion.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The engine it calls, poke-engine, is also MIT licensed. Foul Play's own code is GPL-3.0 and is not used here.
