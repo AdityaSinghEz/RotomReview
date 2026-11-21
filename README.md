@@ -207,3 +207,37 @@ npm run engine:export -- --games 120 --every 3 --split test
 .venv\Scripts\python.exe tools/engine/search.py data/engine-states.jsonl data/engine-results.jsonl
 npm run engine:report
 ```
+
+## Reviewing one of your own games
+
+Save the replay from Showdown after the battle (the "Upload and share replay" button, or "Upload as private" to keep it unlisted), then:
+
+```powershell
+npm run replays:download -- --replay <the replay link>
+npm run sim:setup
+npm run engine:review -- --id <the replay id> --python .venv\Scripts\python.exe
+```
+
+`sim:setup` builds the Showdown version the game was played on if it has not been built yet, and does nothing otherwise. Only Gen 9 Random Battles are supported.
+
+## Game catalog (extension)
+
+The extension keeps a list of your finished Gen 9 Random Battles per Showdown account, shown in its popup as "You vs opponent, result, turns". The list lives in the browser's extension storage and never leaves it.
+
+Every game you play is saved as you play it, including games you forfeit or leave and private games with friends. A game can be reviewed by the engine only if its replay has been saved, because the replay holds the exact choices of both players. So when a game ends the extension sends `/hidereplay` and then `/savereplay` once for that game; keep the Showdown tab open for a few seconds afterwards. The replay is unlisted and reachable only through its secret link. When the server confirms the save, the extension records the link's id. Saving a replay yourself with the Upload button is picked up the same way, and for a game without a replay the review page has a box to paste a replay link or id.
+
+Games watched rather than played, other formats, and games finished while signed out are not catalogued.
+
+## Review page and helper
+
+The popup's **Review this game** button (or **Open full review page**) opens the review page: your record, and for each game the team-health chart, the turn table, and the engine review.
+
+The engine needs Python and the Showdown simulator, which an extension cannot run, so the review page asks a small helper on your computer. Start it from the project folder and leave the window open:
+
+```powershell
+npm run helper -- --python .venv\Scripts\python.exe
+```
+
+Then press **Run engine review** on a game that has a replay. The helper downloads the replay, builds the Showdown version it needs if that is missing, exports every turn, searches each position and sends the result back. The page shows the progress and keeps the finished review in the extension's storage, so it opens again without the helper. The review shows your chance of winning by turn, a verdict and score for every move of both players, the moves where you were read, and the costliest mistakes.
+
+The helper listens only on `127.0.0.1`, answers only requests that come from the extension, and accepts nothing but a replay id. It has not been checked against stronger players: treat the grades as the engine's opinion.
