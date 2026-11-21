@@ -2,7 +2,7 @@
   "name": "ps-review",
   "description": "Browser extension for Pokemon Showdown: per-battle rating context and performance review.",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "wxt",
@@ -18,6 +18,7 @@
     "sim:setup": "tsx scripts/setup-sim.ts",
     "engine:export": "tsx scripts/engine-export.ts",
     "engine:review": "tsx scripts/engine-review.ts",
+    "helper": "tsx scripts/helper.ts",
     "engine:report": "tsx scripts/engine-report.ts",
     "engine:inspect": "tsx scripts/engine-inspect.ts",
     "engine:tune": "tsx scripts/engine-tune.ts",
