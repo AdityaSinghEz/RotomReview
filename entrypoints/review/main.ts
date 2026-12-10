@@ -12,7 +12,20 @@ import { STEP_TEXT, type HelperInfo, type JobStatus } from '../../lib/helper/pro
 import { replayIdFromLink } from '../../lib/replay/link';
 import type { ReviewData, Slot } from '../../lib/review/review-data';
 import { escapeText, evalChart, formDots, healthChart, resultBar } from '../../lib/ui/charts';
-import { evalMarks, evalPoints, momentsHtml, progressLine, reviewTurnsTable, slotFromPlayers, summaryTiles, trustNote, turnCell } from '../../lib/ui/engine-view';
+import {
+  evalMarks,
+  evalPoints,
+  keyMomentsHtml,
+  luckHtml,
+  progressLine,
+  reviewTurnsTable,
+  scorePanelHtml,
+  slotFromPlayers,
+  trustNote,
+  turnCell,
+  verdictGuideHtml,
+} from '../../lib/ui/engine-view';
+import { clampIndex, indexOfTurn, stepperHtml, stepToMoment, type TurnContext } from '../../lib/ui/stepper';
 import { momentsOf, seriesOf, slotOf, statsOf } from '../../lib/ui/summary';
 
 /**
@@ -75,10 +88,16 @@ function decodeHash(): string | null {
 
 const when = (ms: number): string => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-function resultLabel(record: CatalogRecord): string {
-  if (record.outcome === 'left') return 'LEFT';
-  if (record.outcome === 'playing') return 'UNFINISHED';
-  return record.result.toUpperCase();
+/** A shorter date and time for the game list. */
+const shortWhen = (ms: number): string => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** The result as a word for a label: Win, Loss, Draw, Left or Unfinished. */
+function resultWord(record: CatalogRecord): string {
+  if (record.outcome === 'left') return 'Left';
+  if (record.outcome === 'playing') return 'Unfinished';
+  return { win: 'Win', loss: 'Loss', tie: 'Draw', unknown: 'Unfinished' }[record.result];
 }
 
 function stopPolling(): void {
@@ -91,11 +110,13 @@ function renderOverview(): void {
   const wins = results.filter((r) => r === 'win').length;
   const losses = results.filter((r) => r === 'loss').length;
   const decided = wins + losses;
-  const rate = decided === 0 ? '-' : `${Math.round((wins / decided) * 100)}%`;
+  const rate = decided === 0 ? '–' : `${Math.round((wins / decided) * 100)}%`;
   const recent = games.slice(0, 20).map((g) => g.result).reverse();
   overview.innerHTML =
-    `${resultBar(results)}<div class="totals">${games.length} games · ${wins} wins · ${losses} losses · win rate ${rate}</div>` +
-    `<div class="meta">Last ${recent.length}, oldest to newest</div>${formDots(recent)}`;
+    '<h2 class="side-title">Your record</h2>' +
+    `<div class="record"><span><b>${wins}</b> ${wins === 1 ? 'win' : 'wins'}</span><span><b>${losses}</b> ${losses === 1 ? 'loss' : 'losses'}</span><span><b>${rate}</b> win rate</span></div>` +
+    resultBar(results) +
+    (recent.length > 1 ? `<p class="meta">Last ${recent.length} games, oldest to newest</p>${formDots(recent)}` : '');
 }
 
 function renderFilters(): void {
@@ -117,29 +138,32 @@ function renderFilters(): void {
 
 function renderList(): void {
   const shown = games.filter((g) => filter === 'all' || g.result === filter);
+  if (shown.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'meta empty-list';
+    empty.textContent = 'No games match this filter.';
+    gameList.replaceChildren(empty);
+    return;
+  }
   gameList.replaceChildren(
     ...shown.map((record) => {
       const item = document.createElement('li');
-      item.className = 'game';
-      item.setAttribute('aria-selected', String(record.roomId === selected));
-      const row = document.createElement('div');
-      row.className = 'row';
-      const title = document.createElement('span');
-      title.textContent = `vs ${record.opponent}`;
-      const result = document.createElement('span');
-      result.className = record.result;
-      result.textContent = resultLabel(record);
-      row.append(title, result);
-      const meta = document.createElement('div');
-      meta.className = 'meta';
-      meta.textContent = `${when(record.endedAt)} · ${record.turns} turns · ${replayStatus(record)}`;
-      item.append(row, meta);
-      item.addEventListener('click', () => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `game ${record.result}`;
+      if (record.roomId === selected) button.setAttribute('aria-current', 'true');
+      const status = replayStatus(record);
+      const flag = status === 'replay saved' ? '' : `<span class="game-flag">${status === 'in progress' ? 'In progress' : 'No replay'}</span>`;
+      button.innerHTML =
+        `<span class="game-top"><span class="game-opp">vs ${escapeText(record.opponent)}</span><span class="pill ${record.result}">${escapeText(resultWord(record))}</span></span>` +
+        `<span class="game-sub"><span>${escapeText(shortWhen(record.endedAt))}</span><span>${escapeText(plural(record.turns, 'turn', 'turns'))}</span></span>${flag}`;
+      button.addEventListener('click', () => {
         selected = record.roomId;
         window.history.replaceState(null, '', `#${encodeURIComponent(record.roomId)}`);
         renderList();
         void renderDetail(record);
       });
+      item.append(button);
       return item;
     }),
   );
@@ -155,29 +179,20 @@ function progressBar(status: Extract<JobStatus, { status: 'running' }>): string 
 /** Writes the engine panel for one state of the review and connects its buttons. */
 function drawEngine(section: HTMLElement, record: CatalogRecord, view: EngineView, token: number): void {
   const run = (kind: 'start' | 'rerun' | 'status'): void => void talkToHelper(record, section, token, kind);
+  section.className = view.kind === 'review' ? 'engine slim' : 'engine panel';
   let html = '<h3>Engine review</h3>';
 
   switch (view.kind) {
     case 'review': {
       const { data, you } = view;
       html =
-        `<div class="engine-head"><h3>Engine review</h3><span class="meta">Reviewed ${escapeText(when(data.builtAt))} · <button type="button" data-action="rerun">Run again</button></span></div>`;
-      if (you === null) {
-        html += '<div class="note">This review could not be matched to a side, so it is not shown.</div>';
-      } else {
-        const chart = evalChart(evalPoints(data, you), evalMarks(data, you));
-        html +=
-          summaryTiles(data, you) +
-          '<h4>Your chance of winning</h4>' +
-          '<div class="legend"><span><i style="background:var(--loss)"></i>Your mistake or blunder</span><span><i style="background:var(--win)"></i>Opponent\'s mistake or blunder</span></div>' +
-          (chart === '' ? '<p class="meta">Too few turns to draw a chart.</p>' : chart) +
-          momentsHtml(data, you) +
-          `<p class="meta">${trustNote(data)}</p>`;
-      }
+        `<div class="engine-bar"><span class="meta">Engine review from ${escapeText(when(data.builtAt))}</span><button type="button" class="small" data-action="rerun">Run again</button></div>`;
+      if (you === null) html += '<div class="note">This review could not be matched to a side, so it is not shown.</div>';
       break;
     }
     case 'no-replay':
-      html +=
+      html =
+        '<h3>The engine needs this game\'s replay</h3>' +
         '<div class="note">No replay was saved for this game, and the engine needs the replay to play the game back turn by turn.</div>' +
         '<p class="meta">The extension saves a private replay by itself when a game ends, as long as the Showdown tab stays open for a few seconds. ' +
         'If you have this game\'s replay link (for example from the Upload button in the battle room), paste it here:</p>' +
@@ -201,16 +216,17 @@ function drawEngine(section: HTMLElement, record: CatalogRecord, view: EngineVie
       const problems: string[] = [];
       if (!info.python) problems.push('The helper cannot find Python. Stop it and start it with <code>npm run helper -- --python .venv\\Scripts\\python.exe</code>.');
       if (!info.model) problems.push('<code>data/model-rich.json</code> is missing, which the first step needs (<code>npm run model:train-rich</code>).');
-      html +=
-        '<p>Re-plays this game turn by turn and has the engine grade every move for both players. It takes about three minutes; the first game on a new Showdown version takes longer while that version is built.</p>' +
+      html =
+        '<h3>Review this game with the engine</h3>' +
+        '<p>The engine replays this game turn by turn and grades every move for both players. It takes about three minutes; the first game on a new Showdown version takes longer while that version is built.</p>' +
         problems.map((p) => `<div class="note">${p}</div>`).join('') +
         `<button type="button" class="primary" data-action="start"${info.python && info.model ? '' : ' disabled'}>Run engine review</button>`;
       break;
     }
     case 'running': {
       const { status } = view;
-      html +=
-        `<p><b>${escapeText(STEP_TEXT[status.step])}</b></p>${progressBar(status)}` +
+      html =
+        `<h3>Reviewing this game</h3><p><b>${escapeText(STEP_TEXT[status.step])}</b></p>${progressBar(status)}` +
         `<p class="meta">${escapeText(progressLine(status.progress, status.detail, status.startedAt, Date.now()))}</p>` +
         `<p class="meta mono">${escapeText(status.detail)}</p><button type="button" data-action="cancel">Cancel</button>`;
       break;
@@ -318,10 +334,150 @@ function turnTable(state: NonNullable<ReturnType<BattleTracker['get']>>, you: 'p
       const mine = slot === you;
       return text + turnCell(review, turn.turn, mine ? reviewSlot : reviewSlot === 'p1' ? 'p2' : 'p1');
     };
-    html += `<tr><td class="num">${turn.turn === 0 ? 'Leads' : turn.turn}</td><td>${say(you)}</td><td>${say(other)}</td></tr>`;
+    const jump = review !== null && reviewSlot !== null && review.turns.some((t) => t.turn === turn.turn);
+    const number = turn.turn === 0 ? 'Leads' : jump ? `<button type="button" class="turn-link" data-turn="${turn.turn}">${turn.turn}</button>` : String(turn.turn);
+    html += `<tr${jump ? ` data-turn="${turn.turn}"` : ''}><td class="num">${number}</td><td>${say(you)}</td><td>${say(other)}</td></tr>`;
   }
   return `${html}</tbody></table>`;
 }
+
+/** What the battle log shows one side doing on a turn, as short lines. */
+function actionLines(state: NonNullable<ReturnType<BattleTracker['get']>>, turnNumber: number, slot: 'p1' | 'p2'): string[] {
+  const turn = state.turns.find((t) => t.turn === turnNumber);
+  if (turn === undefined) return [];
+  return turn.actions.filter((a) => a.side === slot && a.viaEffect === null && a.kind !== 'drag').map((a) => `${a.pokemon}: ${describeAction(a)}`);
+}
+
+/** The key handler of the review on screen, so the next game's review can replace it. */
+let stepperKeys: ((event: KeyboardEvent) => void) | null = null;
+
+function dropKeys(): void {
+  if (stepperKeys !== null) document.removeEventListener('keydown', stepperKeys);
+  stepperKeys = null;
+}
+
+/** What the page can ask of the review on screen. */
+interface ReviewView {
+  /** Opens a turn and brings the turn viewer into view. */
+  select(turn: number): void;
+}
+
+/**
+ * Draws the engine review in a box: the win-chance timeline, the turn viewer, the scores and the
+ * biggest mistakes. Picking a turn anywhere (the timeline, the mistakes list, the buttons, the arrow
+ * keys) shows it in the viewer and marks it on the timeline.
+ *
+ * Returns `null` when the review has no turns.
+ */
+function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: ReturnType<BattleTracker['get']>, you: 'p1' | 'p2' | null): ReviewView | null {
+  dropKeys();
+  if (review.turns.length === 0) {
+    host.innerHTML = '<div class="note">This review has no turns to show.</div>';
+    return null;
+  }
+  host.innerHTML =
+    '<section class="panel timeline"><div class="panel-head"><h3>Win chance</h3><p class="hint">Your chance of winning at the start of each turn. Select a turn to look at it.</p></div>' +
+    '<div class="chart-wrap" data-slot="chart"></div>' +
+    '<div class="legend"><span><i class="key error"></i>Your mistake or blunder</span><span><i class="key gift"></i>Opponent\'s mistake or blunder</span></div></section>' +
+    '<div class="review-grid"><section class="panel viewer" data-slot="viewer"></section><div class="side-stack">' +
+    `<section class="panel"><div class="panel-head"><h3>Move scores</h3><p class="hint">Average out of 100 over every move the engine could grade.</p></div>${scorePanelHtml(review, slot)}</section>` +
+    `<section class="panel"><div class="panel-head"><h3>Your biggest mistakes</h3></div>${keyMomentsHtml(review, slot)}</section></div></div>`;
+
+  const chartBox = host.querySelector<HTMLElement>('[data-slot="chart"]') as HTMLElement;
+  const viewer = host.querySelector<HTMLElement>('[data-slot="viewer"]') as HTMLElement;
+  const points = evalPoints(review, slot);
+  const marks = evalMarks(review, slot);
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.hidden = true;
+
+  let position = 0;
+  const contextFor = (index: number): TurnContext | undefined => {
+    const turn = review.turns[index];
+    if (state === undefined || state === null || you === null || turn === undefined) return undefined;
+    return { you: actionLines(state, turn.turn, you), them: actionLines(state, turn.turn, you === 'p1' ? 'p2' : 'p1') };
+  };
+  /** The width the chart was last drawn at, so a resize only redraws it when the width really changed. */
+  let drawnWidth = 0;
+  const drawChart = (): void => {
+    // Drawn at the width it is shown at, so its text keeps its size on a narrow screen.
+    drawnWidth = Math.round(Math.min(760, Math.max(300, chartBox.clientWidth || 720)));
+    const chart = evalChart(points, marks, drawnWidth, drawnWidth < 520 ? 220 : 260, review.turns[position]?.turn ?? null);
+    chartBox.innerHTML = chart === '' ? '<p class="meta">There are too few turns to draw a chart.</p>' : chart;
+    chartBox.append(tip);
+  };
+  const show = (index: number, focus: string | null): void => {
+    position = clampIndex(review, index);
+    viewer.innerHTML = `${stepperHtml(review, slot, position, contextFor(position))}<p class="kbd-tip">Tip: the ← and → keys step through the turns.</p>`;
+    drawChart();
+    if (focus !== null) viewer.querySelector<HTMLButtonElement>(`button[data-step="${focus}"]:not([disabled])`)?.focus();
+  };
+  const go = (step: string): void => {
+    const moment = (direction: 1 | -1): number => stepToMoment(review, slot, position, direction) ?? position;
+    const next: Record<string, number> = { prev: position - 1, next: position + 1, 'prev-moment': moment(-1), 'next-moment': moment(1) };
+    if (step in next) show(next[step] as number, step);
+  };
+  const select = (turn: number): void => {
+    const index = indexOfTurn(review, turn);
+    if (index === null) return;
+    show(index, null);
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    viewer.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+  };
+
+  viewer.addEventListener('click', (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-step]');
+    if (button !== null && !button.disabled) go(button.dataset.step ?? '');
+  });
+  host.addEventListener('click', (event) => {
+    const moment = (event.target as Element).closest<HTMLElement>('button.moment');
+    if (moment !== null) select(Number(moment.dataset.turn));
+  });
+  const hitOf = (event: Event): SVGElement | null => (event.target as Element | null)?.closest<SVGElement>('rect.hit') ?? null;
+  chartBox.addEventListener('click', (event) => {
+    const hit = hitOf(event);
+    const index = hit === null ? null : indexOfTurn(review, Number(hit.dataset.turn));
+    if (index !== null) show(index, null);
+  });
+  chartBox.addEventListener('pointermove', (event) => {
+    const hit = hitOf(event);
+    if (hit === null) {
+      tip.hidden = true;
+      return;
+    }
+    tip.textContent = hit.dataset.tip ?? '';
+    tip.hidden = false;
+    const box = chartBox.getBoundingClientRect();
+    const half = tip.offsetWidth / 2 + 4;
+    tip.style.left = `${Math.min(Math.max(event.clientX - box.left, half), Math.max(half, box.width - half))}px`;
+    tip.style.top = `${event.clientY - box.top}px`;
+  });
+  chartBox.addEventListener('pointerleave', () => {
+    tip.hidden = true;
+  });
+
+  stepperKeys = (event: KeyboardEvent): void => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tag = (event.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'ArrowLeft') go('prev');
+    else if (event.key === 'ArrowRight') go('next');
+    else return;
+    event.preventDefault();
+  };
+  document.addEventListener('keydown', stepperKeys);
+  show(0, null);
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (chartBox.clientWidth > 0 && Math.abs(Math.min(760, Math.max(300, chartBox.clientWidth)) - drawnWidth) > 8) drawChart();
+    }).observe(chartBox);
+  }
+  return { select };
+}
+
+/** A fold-away section: a title that opens and closes a body. */
+const fold = (title: string, body: string, open: boolean): string =>
+  `<details class="fold"${open ? ' open' : ''}><summary>${escapeText(title)}</summary><div class="fold-body">${body}</div></details>`;
 
 async function renderDetail(record: CatalogRecord): Promise<void> {
   const token = ++renderToken;
@@ -332,49 +488,62 @@ async function renderDetail(record: CatalogRecord): Promise<void> {
   ]);
   if (token !== renderToken) return;
 
-  let header = `<h2>${escapeText(describeRecord(record))}</h2><div class="meta">${escapeText(when(record.endedAt))}</div>`;
-  if (record.outcome === 'left' || record.outcome === 'playing') {
-    header += '<div class="note">You left this game before it ended, so the result is not known. The turns played so far are shown.</div>';
-  } else if (record.outcome === 'forfeit') {
-    header += '<div class="note">This game ended by forfeit.</div>';
-  }
-
   const tracker = new BattleTracker();
   if (chunks !== null) for (const chunk of chunks) tracker.ingest(chunk);
   const state = chunks === null ? undefined : tracker.get(record.roomId);
   const you = state ? slotOf(state, record.account) : null;
   const reviewSlot = review === null ? null : slotFromPlayers(review.players, record.account);
+  const reviewShown = review !== null && reviewSlot !== null;
+
+  let head =
+    `<div class="game-head"><h2 class="game-title">You vs ${escapeText(record.opponent)}</h2><div class="game-meta"><span class="pill ${record.result}">${escapeText(resultWord(record))}</span>` +
+    `<span>${escapeText(when(record.endedAt))}</span><span>${escapeText(plural(record.turns, 'turn', 'turns'))}</span>${record.outcome === 'forfeit' ? '<span>Ended by forfeit</span>' : ''}</div></div>`;
+  if (record.outcome === 'left' || record.outcome === 'playing') {
+    head += '<div class="note">You left this game before it ended, so the result is not known. The turns played so far are shown.</div>';
+  }
+  const top = document.createElement('div');
+  top.innerHTML = head;
 
   const section = document.createElement('section');
-  section.className = 'engine';
-  const rest = document.createElement('div');
+  const reviewHost = document.createElement('div');
+  reviewHost.className = 'review';
+  const folds = document.createElement('div');
+  folds.className = 'folds';
+
+  let view: ReviewView | null = null;
+  if (reviewShown) view = mountReview(reviewHost, review, reviewSlot, state, you);
+  else dropKeys();
 
   if (state && you !== null) {
     const stats = statsOf(state, you);
     const tile = (value: string, label: string): string => `<div class="tile"><b>${escapeText(value)}</b><span>${escapeText(label)}</span></div>`;
-    rest.innerHTML =
-      '<h3>Game overview</h3><div class="tiles">' +
+    const statsHtml =
+      '<div class="tiles">' +
       tile(`${stats.knockoutsFor} - ${stats.knockoutsAgainst}`, 'knockouts (you - them)') +
       tile(`${stats.critsFor} - ${stats.critsAgainst}`, 'crits (yours - theirs)') +
       tile(`${stats.missesFor} - ${stats.missesAgainst}`, 'misses (yours - theirs)') +
       tile(stats.youTera === null ? 'never' : `turn ${stats.youTera}`, 'your Tera') +
       tile(stats.themTera === null ? 'never' : `turn ${stats.themTera}`, 'their Tera') +
-      '</div><h4>Team health</h4><div class="legend"><span><i style="background:var(--you)"></i>You</span><span><i style="background:var(--them)"></i>Opponent</span>' +
-      '<span><i style="background:var(--loss)"></i>Knockout</span><span><i style="background:#a855f7"></i>Terastallized</span></div>' +
+      '</div><div class="legend"><span><i class="key you"></i>You</span><span><i class="key them"></i>Opponent</span>' +
+      '<span><i class="key ko"></i>Knockout</span><span><i class="key tera"></i>Terastallized</span></div>' +
       healthChart(seriesOf(state, you), momentsOf(state, you)) +
-      '<h3>Turn by turn</h3>' +
-      turnTable(state, you, review, reviewSlot);
-  } else if (review !== null && reviewSlot !== null) {
-    rest.innerHTML = `<h3>Turn by turn</h3>${reviewTurnsTable(review, reviewSlot)}`;
+      (reviewShown ? `<h4>Swings of luck</h4>${luckHtml(review, reviewSlot)}` : '');
+    folds.innerHTML = fold('All turns', turnTable(state, you, review, reviewSlot), !reviewShown) + fold('Game stats', statsHtml, false);
+  } else if (reviewShown) {
+    folds.innerHTML = fold('All turns', reviewTurnsTable(review, reviewSlot), false) + fold('Game stats', `<h4>Swings of luck</h4>${luckHtml(review, reviewSlot)}`, false);
   } else if (chunks === null) {
-    rest.innerHTML = '<div class="note">The log for this game was not saved, so there is no chart or turn list. Games from before live saving was added have no log.</div>';
+    folds.innerHTML = '<div class="note">The log for this game was not saved, so there is no chart or turn list. Games from before live saving was added have no log.</div>';
   } else {
-    rest.innerHTML = '<div class="note">This game\'s log could not be read.</div>';
+    folds.innerHTML = '<div class="note">This game\'s log could not be read.</div>';
   }
+  if (reviewShown) folds.insertAdjacentHTML('beforeend', fold('About these grades', `${verdictGuideHtml()}<p class="meta">${trustNote(review)}</p>`, false));
 
-  const top = document.createElement('div');
-  top.innerHTML = header;
-  detail.replaceChildren(top, section, rest);
+  folds.addEventListener('click', (event) => {
+    const link = (event.target as Element).closest<HTMLElement>('[data-turn]');
+    if (link !== null && view !== null) view.select(Number(link.dataset.turn));
+  });
+
+  detail.replaceChildren(top, section, reviewHost, folds);
 
   if (review !== null) {
     drawEngine(section, record, { kind: 'review', data: review, you: reviewSlot }, token);
