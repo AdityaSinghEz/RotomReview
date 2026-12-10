@@ -6,16 +6,20 @@ import {
   evalMarks,
   evalPoints,
   formatDuration,
+  countsLine,
   gotReadCount,
-  momentsHtml,
+  keyMomentsHtml,
+  luckHtml,
   moveNotes,
   progressLine,
   reviewTurnsTable,
+  scorePanelHtml,
   slotFromPlayers,
-  summaryTiles,
   tagClass,
   trustNote,
   turnCell,
+  verdictBar,
+  verdictGuideHtml,
 } from '../lib/ui/engine-view';
 
 const ID = 'gen9randombattle-1-pw';
@@ -82,6 +86,27 @@ describe('the win-chance chart', () => {
     expect(svg).toContain('<title>Turn 3: You: Sludgewave');
   });
 
+  it('puts an invisible column over every turn that carries the turn number and the tooltip text', () => {
+    const svg = evalChart(evalPoints(review, 'p1'), evalMarks(review, 'p1'));
+    expect(svg.match(/class="hit"/g)?.length).toBe(review.turns.length);
+    expect(svg).toContain('data-turn="3"');
+    expect(svg).toMatch(/data-tip="Turn 3: \d+% chance of winning\n?[^"]*You: Sludgewave/);
+  });
+
+  it('marks the player\'s costly move with a circle and the opponent\'s with a diamond', () => {
+    const svg = evalChart([{ turn: 1, you: 50 }, { turn: 2, you: 60 }], [{ turn: 1, kind: 'error', text: 'a' }, { turn: 2, kind: 'gift', text: 'b' }]);
+    expect(svg).toContain('<circle class="mark error"');
+    expect(svg).toContain('<path class="mark gift"');
+  });
+
+  it('highlights the selected turn only when it is on the chart', () => {
+    const points = [{ turn: 1, you: 50 }, { turn: 2, you: 60 }, { turn: 3, you: 40 }];
+    expect(evalChart(points, [], 640, 220, 2)).toContain('class="cursor"');
+    expect(evalChart(points, [], 640, 220, 2)).toContain('class="cursor-dot"');
+    expect(evalChart(points, [], 640, 220, 9)).not.toContain('class="cursor"');
+    expect(evalChart(points, [])).not.toContain('class="cursor"');
+  });
+
   it('draws nothing when there are fewer than two turns', () => {
     expect(evalChart([], [])).toBe('');
     expect(evalChart([{ turn: 1, you: 50 }], [])).toBe('');
@@ -115,6 +140,19 @@ describe('verdict labels and notes', () => {
     expect(badge({ ...move, tag: 'forced', score: null })).not.toMatch(/\d/);
   });
 
+  it('gives every verdict a symbol, so colour is never the only cue', () => {
+    const move = review.turns[0]?.sides.p1 as MoveReview;
+    const symbol = (tag: string): string => /<span class="icon" aria-hidden="true">([^<]*)<\/span>/.exec(badge({ ...move, tag } as MoveReview))?.[1] ?? '';
+    const symbols = ['best', 'good', 'good prediction', 'inaccuracy', 'mistake', 'blunder', 'forced', 'unknown'].map(symbol);
+    expect(symbols.every((text) => text !== '')).toBe(true);
+    expect(new Set(symbols).size).toBe(symbols.length);
+  });
+
+  it('leaves the cost out of the notes when it is said elsewhere', () => {
+    const costly = review.turns[2]?.sides.p1 as MoveReview;
+    expect(moveNotes(costly, false).join(' ')).not.toContain('Better:');
+  });
+
   it('explains a costly move and says when a move got read', () => {
     const costly = review.turns[2]?.sides.p1 as MoveReview;
     expect(moveNotes(costly).join(' ')).toContain('Better: Shadowball');
@@ -130,16 +168,55 @@ describe('verdict labels and notes', () => {
 });
 
 describe('the summary', () => {
-  it('shows both sides\' scores and counts', () => {
-    const html = summaryTiles(review, 'p1');
-    expect(html).toContain('your move score');
+  it('shows both sides\' average scores out of 100, with the shape of their verdicts', () => {
+    const html = scorePanelHtml(review, 'p1');
+    expect(html).toContain('score-row you');
+    expect(html).toContain('score-row them');
     expect(html).toContain('/100');
-    expect(html).toContain('times read');
+    expect(html).toContain('verdict-bar');
     expect(gotReadCount(review, 'p1')).toBeGreaterThanOrEqual(0);
   });
 
-  it('lists the costliest moves', () => {
-    expect(momentsHtml(review, 'p1')).toContain('Turn 3');
+  it('writes the counts as a sentence fragment, best first, with singular and plural names', () => {
+    expect(countsLine({ best: 35, good: 10, mistake: 1, blunder: 2, inaccuracy: 1 })).toBe('35 best, 10 good, 1 inaccuracy, 1 mistake, 2 blunders');
+    expect(countsLine({})).toBe('');
+  });
+
+  it('splits the bar by the counts and skips a verdict with none', () => {
+    const bar = verdictBar({ best: 3, mistake: 1 });
+    expect(bar).toContain('flex-grow:3');
+    expect(bar).toContain('flex-grow:1');
+    expect(bar).not.toContain('blunder');
+    expect(bar).toContain('aria-label="3 best, 1 mistake"');
+    expect(verdictBar({})).toBe('');
+  });
+
+  it('lists the costliest mistakes as buttons that open their turn, worst first, and says so when there are none', () => {
+    const html = keyMomentsHtml(review, 'p1');
+    expect(html).toContain('data-turn="3"');
+    expect(html).toContain('−');
+    const none = JSON.parse(JSON.stringify(review)) as ReviewData;
+    for (const turn of none.turns) turn.sides.p1.tag = 'best';
+    expect(keyMomentsHtml(none, 'p1')).toContain('None of your moves');
+    const many = JSON.parse(JSON.stringify(review)) as ReviewData;
+    for (const [i, turn] of many.turns.entries()) Object.assign(turn.sides.p1, { tag: 'mistake', cost: 10 + i });
+    const order = [...keyMomentsHtml(many, 'p1').matchAll(/data-turn="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(order).toEqual([4, 3, 2, 1]);
+  });
+
+  it('lists the big swings of luck from the player\'s side', () => {
+    const lucky = JSON.parse(JSON.stringify(review)) as ReviewData;
+    (lucky.turns[1] as { luck: number | null }).luck = 30;
+    expect(luckHtml(lucky, 'p1')).toContain('+30 points your way');
+    expect(luckHtml(lucky, 'p2')).toContain('-30 points against you');
+    const calm = JSON.parse(JSON.stringify(review)) as ReviewData;
+    for (const turn of calm.turns) turn.luck = 0;
+    expect(luckHtml(calm, 'p1')).toContain('No big swings');
+  });
+
+  it('explains every verdict', () => {
+    const guide = verdictGuideHtml();
+    for (const word of ['Best', 'Good', 'Good prediction', 'Inaccuracy', 'Mistake', 'Blunder', 'Forced', 'Not judged']) expect(guide).toContain(word);
   });
 
   it('is honest that the grades are unchecked', () => {
@@ -151,7 +228,8 @@ describe('the summary', () => {
   it('lists the turns of a game that has no saved log', () => {
     const table = reviewTurnsTable(review, 'p1');
     expect(table).toContain('<table>');
-    expect(table.match(/<tr>/g)?.length).toBe(1 + review.turns.length);
+    expect(table.match(/<tr/g)?.length).toBe(1 + review.turns.length);
+    expect(table).toContain('class="turn-link"');
   });
 });
 
@@ -159,8 +237,9 @@ describe('text from outside is never written into the page as markup', () => {
   it('escapes every text in every view', () => {
     const data = hostile();
     const out = [
-      summaryTiles(data, 'p1'),
-      momentsHtml(data, 'p1'),
+      scorePanelHtml(data, 'p1'),
+      keyMomentsHtml(data, 'p1'),
+      luckHtml(data, 'p1'),
       reviewTurnsTable(data, 'p1'),
       turnCell(data, 1, 'p1'),
       turnCell(data, 1, 'p2'),

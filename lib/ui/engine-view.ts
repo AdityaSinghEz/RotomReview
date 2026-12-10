@@ -26,6 +26,12 @@ const TAG_TEXT: [string, string][] = [
 
 const tagText = (tag: string): string => TAG_TEXT.find(([id]) => id === tag)?.[1] ?? 'Not judged';
 
+/** A short symbol for each verdict, so a verdict never depends on its colour alone (the marks follow chess notation). */
+const TAG_ICON: Record<string, string> = { best: '★', good: '✓', 'good prediction': '!', inaccuracy: '?!', mistake: '?', blunder: '??', forced: '→', unknown: '–' };
+
+/** The verdict's name as it is written in a sentence: `Mistake`, `Good prediction`. */
+export const verdictWord = (tag: string): string => tagText(tag);
+
 /** CSS class for a verdict: `good prediction` becomes `good-prediction`. */
 export function tagClass(tag: string): string {
   return TAG_TEXT.some(([id]) => id === tag) ? tag.replace(/\s+/g, '-') : 'unknown';
@@ -68,14 +74,19 @@ export function evalMarks(data: ReviewData, you: Slot): EvalMark[] {
 export function badge(move: MoveReview): string {
   const showScore = move.score !== null && move.tag !== 'forced' && move.tag !== 'unknown';
   const rough = move.approximate ? ' title="The engine rates this move only roughly"' : '';
-  return `<span class="badge ${tagClass(move.tag)}"${rough}>${escapeText(tagText(move.tag))}${showScore ? ` ${n(move.score)}` : ''}${move.approximate ? '~' : ''}</span>`;
+  const icon = `<span class="icon" aria-hidden="true">${TAG_ICON[move.tag] ?? '–'}</span>`;
+  return `<span class="badge ${tagClass(move.tag)}"${rough}>${icon}${escapeText(tagText(move.tag))}${showScore ? ` <span class="num">${n(move.score)}</span>` : ''}${move.approximate ? '~' : ''}</span>`;
 }
 
-/** The lines under a verdict: what it cost, what was better, whether it got read, and the Tera grade. */
-export function moveNotes(move: MoveReview): string[] {
+/**
+ * The lines under a verdict: what it cost, what was better, whether it got read, and the Tera grade.
+ *
+ * @param includeCost - False when the cost and the better move are already said elsewhere on the page.
+ */
+export function moveNotes(move: MoveReview, includeCost = true): string[] {
   const notes: string[] = [];
   const costly = move.tag === 'inaccuracy' || move.tag === 'mistake' || move.tag === 'blunder';
-  if (move.cost !== null && move.cost >= 2 && move.bestMove !== null && (costly || move.tag === 'good' || move.tag === 'good prediction')) {
+  if (includeCost && move.cost !== null && move.cost >= 2 && move.bestMove !== null && (costly || move.tag === 'good' || move.tag === 'good prediction')) {
     notes.push(`Cost ${n(move.cost)} points. Better: ${escapeText(move.bestMove)} (win chance ${n(move.after)}% → ${n(move.afterBest)}%)`);
   }
   if (move.reply !== null && move.gotRead) {
@@ -106,14 +117,12 @@ export function reviewTurnsTable(data: ReviewData, you: Slot): string {
   const rows = data.turns
     .map(
       (turn: ReviewTurn) =>
-        `<tr><td class="num">${n(turn.turn)}<div class="meta">${n(you === 'p1' ? turn.p1 : turn.p2)}%</div></td>` +
+        `<tr data-turn="${n(turn.turn)}"><td class="num"><button type="button" class="turn-link" data-turn="${n(turn.turn)}">${n(turn.turn)}</button><div class="meta">${n(you === 'p1' ? turn.p1 : turn.p2)}%</div></td>` +
         `<td>${moveCell(turn.sides[you], true)}</td><td>${moveCell(turn.sides[other(you)], true)}</td></tr>`,
     )
     .join('');
   return `<table><thead><tr><th>Turn<div class="meta">your chance</div></th><th>You</th><th>Opponent</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
-
-const tile = (value: string, label: string): string => `<div class="tile"><b>${escapeText(value)}</b><span>${escapeText(label)}</span></div>`;
 
 /** Counts of each verdict for one side as small labels, best first. */
 export function tagCounts(counts: Record<string, number>): string {
@@ -127,53 +136,108 @@ export function gotReadCount(data: ReviewData, slot: Slot): number {
   return data.turns.filter((turn) => turn.sides[slot].gotRead).length;
 }
 
-/** The headline numbers: both players' move scores, costly moves and times read. */
-export function summaryTiles(data: ReviewData, you: Slot): string {
-  const mine = data.summary[you];
-  const theirs = data.summary[other(you)];
-  const score = (side: { average: number | null; judged: number }): string => (side.average === null ? 'n/a' : `${n(side.average)}/100`);
-  const costly = (counts: Record<string, number>): number => (counts.mistake ?? 0) + (counts.blunder ?? 0);
-  return (
-    '<div class="tiles">' +
-    tile(score(mine), `your move score (${n(mine.judged)} moves)`) +
-    tile(score(theirs), `their move score (${n(theirs.judged)} moves)`) +
-    tile(`${costly(mine.counts)} - ${costly(theirs.counts)}`, 'mistakes and blunders (you - them)') +
-    tile(`${gotReadCount(data, you)} - ${gotReadCount(data, other(you))}`, 'times read (you - them)') +
-    '</div>' +
-    `<div class="counts"><b>You</b> ${tagCounts(mine.counts)}</div><div class="counts"><b>Them</b> ${tagCounts(theirs.counts)}</div>`
-  );
+/** Luck smaller than this many points is not worth listing. */
+export const LUCK_THRESHOLD = 15;
+
+/** Plural names for the verdict counts line. */
+const TAG_PLURAL: Record<string, string> = {
+  best: 'best',
+  good: 'good',
+  'good prediction': 'good predictions',
+  inaccuracy: 'inaccuracies',
+  mistake: 'mistakes',
+  blunder: 'blunders',
+  forced: 'forced',
+  unknown: 'not judged',
+};
+
+/** The verdict counts as one sentence fragment, best first: `35 best, 10 good, 7 mistakes`. */
+export function countsLine(counts: Record<string, number>): string {
+  const parts = TAG_TEXT.filter(([id]) => (counts[id] ?? 0) > 0).map(([id]) => `${n(counts[id])} ${id === 'mistake' && counts[id] === 1 ? 'mistake' : id === 'blunder' && counts[id] === 1 ? 'blunder' : id === 'inaccuracy' && counts[id] === 1 ? 'inaccuracy' : id === 'good prediction' && counts[id] === 1 ? 'good prediction' : (TAG_PLURAL[id] ?? id)}`);
+  return parts.join(', ');
 }
 
-/** Luck smaller than this many points is not worth listing. */
-const LUCK_THRESHOLD = 15;
+/**
+ * One whole bar split into the verdicts of a side's moves, best first, with a gap between parts.
+ *
+ * The widths are the counts, so the bar shows the shape of a game at a glance. The numbers are in
+ * the line under the bar and in each part's tooltip, so the colours are never the only way to read it.
+ */
+export function verdictBar(counts: Record<string, number>): string {
+  const shown = TAG_TEXT.filter(([id]) => (counts[id] ?? 0) > 0);
+  if (shown.length === 0) return '';
+  const parts = shown
+    .map(([id, text]) => `<span class="seg ${tagClass(id)}" style="flex-grow:${Math.max(0, Math.round(counts[id] ?? 0))}" title="${n(counts[id])} ${escapeText(text.toLowerCase())}"></span>`)
+    .join('');
+  return `<div class="verdict-bar" role="img" aria-label="${escapeText(countsLine(counts))}">${parts}</div>`;
+}
 
-/** The turns worth a look: the costliest moves, the times the player was read, and the biggest swings of luck. */
-export function momentsHtml(data: ReviewData, you: Slot): string {
-  const byTurn = new Map(data.turns.map((turn) => [turn.turn, turn]));
-  const list = (title: string, items: string[], none: string): string =>
-    `<div class="moment-list"><h4>${escapeText(title)}</h4>${items.length === 0 ? `<p class="meta">${escapeText(none)}</p>` : `<ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>`}</div>`;
+/** How many of a side's moves got read, as a short sentence; empty when none did. */
+const readLine = (count: number): string => (count === 0 ? '' : `<p class="score-sub">Got read ${count} ${count === 1 ? 'time' : 'times'}.</p>`);
 
-  const misses = data.summary[you].biggestMisses.map((miss) => {
-    const better = byTurn.get(miss.turn)?.sides[you].bestMove ?? null;
-    return `<b>Turn ${n(miss.turn)}</b>: ${escapeText(miss.label)} cost ${n(miss.cost)} points${better === null ? '' : `. Better: ${escapeText(better)}`}`;
+/**
+ * Both players' average move score with the shape of their verdicts under it.
+ *
+ * Scores are out of 100 and are the average over every move the engine could judge.
+ */
+export function scorePanelHtml(data: ReviewData, you: Slot): string {
+  const row = (name: string, className: string, slot: Slot): string => {
+    const side = data.summary[slot];
+    const value = side.average === null ? '–' : n(side.average);
+    const label = side.average === null ? `${name}: no score` : `${name}: average move score ${n(side.average)} out of 100`;
+    return (
+      `<div class="score-row ${className}"><div class="score-head"><span class="swatch" aria-hidden="true"></span><span class="score-name">${escapeText(name)}</span>` +
+      `<span class="score-value" aria-label="${escapeText(label)}">${value}<span class="out-of">/100</span></span></div>` +
+      `${verdictBar(side.counts)}<p class="score-sub">${escapeText(countsLine(side.counts)) || 'No moves were judged.'}</p>${readLine(gotReadCount(data, slot))}</div>`
+    );
+  };
+  return `${row('You', 'you', you)}${row('Opponent', 'them', other(you))}`;
+}
+
+/** The player's costliest moves as buttons that open that turn: up to five mistakes and blunders, worst first. */
+export function keyMomentsHtml(data: ReviewData, you: Slot): string {
+  const costly = data.turns
+    .filter((turn) => isCostly(turn.sides[you].tag))
+    .sort((a, b) => (b.sides[you].cost ?? 0) - (a.sides[you].cost ?? 0))
+    .slice(0, 5);
+  if (costly.length === 0) return '<p class="meta">None of your moves was a mistake or a blunder.</p>';
+  const items = costly.map((turn) => {
+    const move = turn.sides[you];
+    const cost = move.cost === null ? '' : `<span class="moment-cost">−${n(move.cost)}</span>`;
+    const label = `Turn ${n(turn.turn)}, ${move.label}${move.cost === null ? '' : `, cost ${n(move.cost)} points`}`;
+    return `<li><button type="button" class="moment" data-turn="${n(turn.turn)}" aria-label="${escapeText(label)}"><span class="moment-turn">Turn ${n(turn.turn)}</span><span class="moment-move">${escapeText(move.label)}</span>${cost}</button></li>`;
   });
-  const read = data.turns
-    .filter((turn) => turn.sides[you].gotRead)
-    .slice(0, 5)
-    .map((turn) => {
-      const reply = turn.sides[you].reply;
-      return `<b>Turn ${n(turn.turn)}</b>: ${escapeText(turn.sides[you].label)}${reply === null ? '' : ` was punished by ${escapeText(reply.label)}`}`;
-    });
-  const luck = data.turns
+  return `<ul class="moment-list">${items.join('')}</ul>`;
+}
+
+/** The biggest swings of luck, as a list; empty text when there were none. */
+export function luckHtml(data: ReviewData, you: Slot): string {
+  const items = data.turns
     .filter((turn) => turn.luck !== null && Math.abs(turn.luck) >= LUCK_THRESHOLD)
     .sort((a, b) => Math.abs(b.luck ?? 0) - Math.abs(a.luck ?? 0))
     .slice(0, 4)
     .map((turn) => {
       const forYou = you === 'p1' ? (turn.luck ?? 0) : -(turn.luck ?? 0);
-      return `<b>Before turn ${n(turn.turn)}</b>: ${forYou > 0 ? '+' : '-'}${n(Math.abs(forYou))} points ${forYou > 0 ? 'your way' : 'against you'}, beyond the moves played (a crit, miss or roll, or something revealed)`;
+      return `<li><b>Before turn ${n(turn.turn)}</b>: ${forYou > 0 ? '+' : '-'}${n(Math.abs(forYou))} points ${forYou > 0 ? 'your way' : 'against you'}, beyond the moves played (a crit, a miss, a damage roll, or something revealed)</li>`;
     });
+  return items.length === 0 ? '<p class="meta">No big swings of luck.</p>' : `<ul class="plain-list">${items.join('')}</ul>`;
+}
 
-  return `<div class="moments">${list('Your costliest moves', misses, 'No move cost you 5 points or more.')}${list('Where you got read', read, 'None.')}${list('Swings of luck', luck, 'No big swings.')}</div>`;
+/** What each verdict means, taken from the bands the grades use (points of win chance lost). */
+export function verdictGuideHtml(): string {
+  const rows: [string, string][] = [
+    ['best', 'Lost under 2 points compared with the engine\'s top choice.'],
+    ['good', 'Lost under 5 points.'],
+    ['good prediction', 'The engine disliked the move overall, but it was right against what the opponent actually played.'],
+    ['inaccuracy', 'Lost 5 to 10 points.'],
+    ['mistake', 'Lost 10 to 20 points.'],
+    ['blunder', 'Lost 20 points or more.'],
+    ['forced', 'The only legal choice.'],
+    ['unknown', 'The engine could not grade this turn.'],
+  ];
+  return `<div class="guide">${rows
+    .map(([id, text]) => `<div class="guide-row"><span class="badge ${tagClass(id)}"><span class="icon" aria-hidden="true">${TAG_ICON[id] ?? '–'}</span>${escapeText(tagText(id))}</span><span>${escapeText(text)}</span></div>`)
+    .join('')}</div>`;
 }
 
 /** One decimal place, or `?` when the value is not a finite number. */
