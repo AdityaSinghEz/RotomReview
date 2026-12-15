@@ -1,16 +1,16 @@
 /**
- * The turn viewer: one turn of an engine review at a time.
+ * The pieces of the turn viewer: one turn of an engine review at a time.
  *
- * It opens with one plain sentence about the player's move, then the win-chance bar, then what each
- * side played and how the engine graded it. Everything here turns a {@link ReviewData} into HTML text
- * or plain numbers, so the tests can check the content and the escaping without a browser. A review
- * came from another program, so every piece of text is escaped and every number is checked before
- * it is written.
+ * The page is laid out like a game-review screen: the win-chance bar beside the battle scene, a
+ * card with one plain sentence about the player's move, a list of every turn and the buttons that
+ * step through them. Everything here turns a {@link ReviewData} into HTML text or plain numbers, so
+ * the tests can check the content and the escaping without a browser. A review came from another
+ * program, so every piece of text is escaped and every number is checked before it is written.
  */
 
 import type { MoveReview, ReviewData, ReviewTurn, Slot } from '../review/review-data';
 import { escapeText } from './charts';
-import { badge, LUCK_THRESHOLD, moveNotes, tagClass, verdictWord } from './engine-view';
+import { badge, LUCK_THRESHOLD, moveNotes, tagClass, tagIcon, verdictWord } from './engine-view';
 
 /** Lines from the battle log for the turn being shown, one list per side. */
 export interface TurnContext {
@@ -111,24 +111,35 @@ export function logDiffers(label: string, lines: readonly string[]): boolean {
   return wanted !== '' && !lines.some((line) => plain(line).includes(wanted));
 }
 
-/** The bar: the player's share in the player's colour, the opponent's in theirs, with a gap between. */
-function bar(chance: number | null): string {
-  if (chance === null) return '<div class="evalbar unknown" role="img" aria-label="Win chance not available"></div>';
-  const mine = Math.round(chance);
+/**
+ * The win-chance bar that stands beside the scene: the opponent's share on top, the player's below.
+ *
+ * @param chance - The player's chance of winning, 0 to 100, or `null` when it is not known.
+ */
+export function evalBarHtml(chance: number | null): string {
+  const safe = percent(chance);
+  if (safe === null) return '<div class="vbar unknown" role="img" aria-label="Win chance not available"></div>';
+  const mine = Math.round(safe);
   const theirs = 100 - mine;
   return (
-    `<div class="evalbar" role="img" aria-label="Your chance of winning ${mine}%, the opponent's ${theirs}%">` +
-    `<div class="bar-you" style="flex-grow:${mine}"><span>${mine}%</span></div>` +
-    `<div class="bar-them" style="flex-grow:${theirs}"><span>${theirs}%</span></div></div>`
+    `<div class="vbar" role="img" aria-label="Your chance of winning ${mine}%, the opponent's ${theirs}%">` +
+    `<div class="vbar-them" style="flex-grow:${theirs}"></div><div class="vbar-you" style="flex-grow:${mine}"></div>` +
+    `<span class="vbar-label">${mine}%</span></div>`
   );
 }
 
+/** The player's win chance at a position, for the bar beside the scene. */
+export function chanceAt(data: ReviewData, you: Slot, position: number): number | null {
+  return chanceOf(data.turns[clampIndex(data, position)], you);
+}
+
 /** The change in the player's chance since the last turn, as a signed number and a direction class. */
-function change(now: number | null, before: number | null): { text: string; direction: 'up' | 'down' | 'flat' } | null {
+function change(now: number | null, before: number | null): { text: string; short: string; direction: 'up' | 'down' | 'flat' } | null {
   if (now === null || before === null) return null;
   const diff = Math.round(now - before);
-  if (diff === 0) return { text: 'No change since the last turn', direction: 'flat' };
-  return { text: `${diff > 0 ? '+' : '−'}${Math.abs(diff)} since the last turn`, direction: diff > 0 ? 'up' : 'down' };
+  if (diff === 0) return { text: 'No change since the last turn', short: '0', direction: 'flat' };
+  const sign = diff > 0 ? '+' : '−';
+  return { text: `${sign}${Math.abs(diff)} since the last turn`, short: `${sign}${Math.abs(diff)}`, direction: diff > 0 ? 'up' : 'down' };
 }
 
 /** A line about luck on this turn, or an empty string when it was small. */
@@ -152,33 +163,88 @@ function moveRow(title: string, className: string, move: MoveReview, logLines: r
 }
 
 /**
- * The viewer for one turn: the controls, a sentence about the player's move, the win-chance bar and
- * a row for each side.
+ * The review card for one turn: a sentence about the player's move with its verdict symbol and the
+ * change in win chance, a row for each side, and the buttons that jump between key moments.
  *
- * The buttons carry `data-step` values the page wires up: `prev`, `next`, `prev-moment` and
- * `next-moment`. A button is disabled when there is nowhere to go that way.
+ * The jump buttons carry `data-step` values `prev-moment` and `next-moment`, and are disabled when
+ * there is nowhere to go that way.
  */
-export function stepperHtml(data: ReviewData, you: Slot, position: number, context?: TurnContext): string {
+export function cardHtml(data: ReviewData, you: Slot, position: number, context?: TurnContext): string {
   if (data.turns.length === 0) return '';
   const index = clampIndex(data, position);
   const turn = data.turns[index] as ReviewTurn;
-  const total = data.turns.length;
   const now = chanceOf(turn, you);
   const delta = change(now, chanceOf(data.turns[index - 1], you));
   const mine = turn.sides[you];
-
-  const button = (step: string, className: string, text: string, disabled: boolean): string =>
-    `<button type="button" class="${className}" data-step="${step}"${disabled ? ' disabled' : ''}>${escapeText(text)}</button>`;
   const luck = luckNote(turn, you);
-
+  const jump = (step: string, text: string, disabled: boolean): string =>
+    `<button type="button" class="link" data-step="${step}"${disabled ? ' disabled' : ''}>${escapeText(text)}</button>`;
   return (
-    `<div class="viewer-head"><h3 class="viewer-title">Turn ${n(turn.turn)} <span class="of">of ${total}</span></h3>` +
-    `<div class="viewer-nav">${button('prev', 'btn', '‹ Previous', index === 0)}${button('next', 'btn', 'Next ›', index === total - 1)}</div></div>` +
-    `<div class="viewer-jump">${button('prev-moment', 'link', '‹ Previous key moment', stepToMoment(data, you, index, -1) === null)}` +
-    `${button('next-moment', 'link', 'Next key moment ›', stepToMoment(data, you, index, 1) === null)}</div>` +
-    `<div aria-live="polite"><p class="headline tone-${tagClass(mine.tag)}">${escapeText(moveHeadline(mine))}</p>` +
-    `<div class="evalrow"><span>Your chance of winning</span>${delta === null ? '' : `<span class="delta ${delta.direction}">${escapeText(delta.text)}</span>`}</div>${bar(now)}` +
+    `<div aria-live="polite"><div class="card-top"><span class="big-icon tone-${tagClass(mine.tag)}" aria-hidden="true">${escapeText(tagIcon(mine.tag))}</span>` +
+    `<p class="headline tone-${tagClass(mine.tag)}">${escapeText(moveHeadline(mine))}</p>` +
+    `${delta === null ? '' : `<span class="swing ${delta.direction}" title="Change in your chance of winning since the last turn">${escapeText(delta.short)}</span>`}</div>` +
+    `<div class="evalrow"><span>Your chance of winning: ${now === null ? 'not available' : `${Math.round(now)}%`}</span>${delta === null ? '' : `<span class="delta ${delta.direction}">${escapeText(delta.text)}</span>`}</div>` +
     (luck === '' ? '' : `<p class="luck">${escapeText(luck)}</p>`) +
-    `<ol class="moves">${moveRow('You', 'you', mine, context?.you ?? [], true)}${moveRow('Opponent', 'them', turn.sides[other(you)], context?.them ?? [], false)}</ol></div>`
+    `<ol class="moves">${moveRow('You', 'you', mine, context?.you ?? [], true)}${moveRow('Opponent', 'them', turn.sides[other(you)], context?.them ?? [], false)}</ol></div>` +
+    `<div class="viewer-jump">${jump('prev-moment', '‹ Previous key moment', stepToMoment(data, you, index, -1) === null)}${jump('next-moment', 'Next key moment ›', stepToMoment(data, you, index, 1) === null)}</div>`
   );
+}
+
+const ICON = (path: string): string => `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path fill="currentColor" d="${path}"/></svg>`;
+const ICONS = {
+  first: 'M6 5h2v14H6zM20 5v14L9 12z',
+  prev: 'M15.4 6 14 4.6 6.6 12 14 19.4 15.4 18 9.4 12z',
+  play: 'M8 5v14l11-7z',
+  pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
+  next: 'M8.6 6 10 4.6 17.4 12 10 19.4 8.6 18l6-6z',
+  last: 'M16 5h2v14h-2zM4 5v14l11-7z',
+};
+
+/**
+ * The row of buttons under the scene: first turn, previous, play or pause, next, last turn.
+ *
+ * Each carries a `data-step` value (`first`, `prev`, `play`, `next`, `last`) and a text label for
+ * screen readers. The play button is a toggle, so it reports whether it is playing.
+ */
+export function controlsHtml(position: number, total: number, playing: boolean): string {
+  const atStart = position <= 0;
+  const atEnd = position >= total - 1;
+  const button = (step: string, label: string, icon: string, disabled: boolean, extra = ''): string =>
+    `<button type="button" class="ctl" data-step="${step}" aria-label="${escapeText(label)}"${extra}${disabled ? ' disabled' : ''}>${ICON(icon)}</button>`;
+  return (
+    '<div class="controls" role="group" aria-label="Move through the turns">' +
+    button('first', 'First turn', ICONS.first, atStart) +
+    button('prev', 'Previous turn', ICONS.prev, atStart) +
+    button('play', playing ? 'Pause' : 'Play the game', playing ? ICONS.pause : ICONS.play, total < 2 || (atEnd && !playing), ` aria-pressed="${playing}"`) +
+    button('next', 'Next turn', ICONS.next, atEnd) +
+    button('last', 'Last turn', ICONS.last, atEnd) +
+    '</div>'
+  );
+}
+
+/** One side's move in the turn list: the verdict symbol and the move. */
+function listCell(move: MoveReview, className: string): string {
+  return (
+    `<span class="cell ${className}"><span class="mark tone-${tagClass(move.tag)}" title="${escapeText(verdictWord(move.tag))}" aria-label="${escapeText(verdictWord(move.tag))}">${escapeText(tagIcon(move.tag))}</span>` +
+    `<span class="cell-label">${escapeText(move.label)}</span></span>`
+  );
+}
+
+/**
+ * Every turn as a row, with both sides' moves and their verdict symbols, the way a game's move list
+ * reads. The row at `position` is marked as the current one. A row is a button with `data-turn`.
+ */
+export function moveListHtml(data: ReviewData, you: Slot, position: number): string {
+  if (data.turns.length === 0) return '';
+  const index = clampIndex(data, position);
+  const rows = data.turns
+    .map((turn, i) => {
+      const costly = isCostly(turn.sides[you]) || turn.sides[you].gotRead;
+      return (
+        `<li><button type="button" class="turnrow${costly ? ' key' : ''}" data-turn="${n(turn.turn)}"${i === index ? ' aria-current="true"' : ''}>` +
+        `<span class="tn">${n(turn.turn)}</span>${listCell(turn.sides[you], 'you')}${listCell(turn.sides[other(you)], 'them')}</button></li>`
+      );
+    })
+    .join('');
+  return `<div class="turnlist-head" aria-hidden="true"><span></span><span>You</span><span>Opponent</span></div><ol class="turnlist">${rows}</ol>`;
 }

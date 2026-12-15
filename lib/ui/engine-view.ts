@@ -29,6 +29,9 @@ const tagText = (tag: string): string => TAG_TEXT.find(([id]) => id === tag)?.[1
 /** A short symbol for each verdict, so a verdict never depends on its colour alone (the marks follow chess notation). */
 const TAG_ICON: Record<string, string> = { best: '★', good: '✓', 'good prediction': '!', inaccuracy: '?!', mistake: '?', blunder: '??', forced: '→', unknown: '–' };
 
+/** The short symbol for a verdict, such as `??` for a blunder. */
+export const tagIcon = (tag: string): string => TAG_ICON[tag] ?? '–';
+
 /** The verdict's name as it is written in a sentence: `Mistake`, `Good prediction`. */
 export const verdictWord = (tag: string): string => tagText(tag);
 
