@@ -4,6 +4,10 @@
  * Usage:
  *   npm run helper
  *   npm run helper -- --python .venv\Scripts\python.exe --sim-root .. --port 8765
+ *   npm run helper -- --threads 4 --q-iterations 2000
+ *
+ * `--iterations`, `--threads` and `--q-iterations` set how hard the engine searches (see
+ * `lib/helper/settings.ts`). The seconds each review's search took is printed when it ends.
  *
  * A browser extension cannot run Python or the Showdown simulator, so this small program does it on
  * the player's own computer. The review page asks it to review one replay; it then runs the same
@@ -24,6 +28,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkRequest, corsHeaders, safeReplayId } from '../lib/helper/guard';
 import { countLines, searchedSoFar, splitLines, tail } from '../lib/helper/progress';
+import { describeSearch, parseSearchSettings, searchArguments } from '../lib/helper/settings';
+import { isBundled, stepArgs } from '../lib/helper/steps';
 import { HELPER_PORT, STEP_TEXT, type HelperInfo, type JobProgress, type JobStatus, type JobStep } from '../lib/helper/protocol';
 import { simFolderName, versionFromInputLog } from '../lib/replay/version';
 import type { EnginePositionResult } from '../lib/review/engine-results';
@@ -35,8 +41,11 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 /** Largest request body accepted. A request is only a replay id. */
 const MAX_BODY = 4096;
 
-/** Run a TypeScript script of this project without a shell or `npx`. */
-const TSX = ['--import', 'tsx'];
+/** True when this is the packaged helper, whose steps are compiled files in `app`, not TypeScript run through `tsx`. */
+const BUNDLED = isBundled(import.meta.url);
+
+/** The folder holding the packaged files. */
+const APP_DIR = join(ROOT, 'app');
 
 interface Job {
   id: string;
@@ -67,17 +76,27 @@ const { values } = parseArgs({
     python: { type: 'string' },
     'sim-root': { type: 'string', default: '..' },
     data: { type: 'string', default: 'data' },
-    iterations: { type: 'string', default: '40000' },
+    iterations: { type: 'string' },
+    threads: { type: 'string' },
+    'q-iterations': { type: 'string' },
   },
 });
 const PORT = Number(values.port);
 const DATA = resolve(ROOT, values.data ?? 'data');
 const SIM_ROOT = resolve(ROOT, values['sim-root'] ?? '..');
-const ITERATIONS = String(Number(values.iterations) || 40000);
+
+let SEARCH: ReturnType<typeof parseSearchSettings>;
+try {
+  SEARCH = parseSearchSettings(values);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 
 /** The python to run: the one given, the project's virtual environment, or whatever `python` is. */
 function choosePython(): string {
-  if (values.python !== undefined) return values.python;
+  // A path is made absolute from where the helper was started, since its steps run from the helper's own folder.
+  if (values.python !== undefined) return /[\\/]/.test(values.python) ? resolve(values.python) : values.python;
   const venv = join(ROOT, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
   return existsSync(venv) ? venv : (process.env.PYTHON ?? 'python');
 }
@@ -210,7 +229,7 @@ async function runJob(job: Job): Promise<void> {
 
     setStep(job, 'download');
     if (!(await hasInputLog(rawPath))) {
-      await runStep(job, process.execPath, [...TSX, 'scripts/download-replays.ts', '--replay', id, '--out', DATA]);
+      await runStep(job, process.execPath, [...stepArgs('download-replays', BUNDLED, APP_DIR), '--replay', id, '--out', DATA]);
       if (!(await hasInputLog(rawPath))) throw new Error('The replay could not be downloaded, or it has no input log. A private replay needs the full link, including its secret part.');
     }
 
@@ -219,12 +238,12 @@ async function runJob(job: Job): Promise<void> {
     if (!version) throw new Error('This replay has no Showdown version in its input log, so it cannot be re-simulated.');
     if (!existsSync(join(SIM_ROOT, simFolderName(version), 'dist', 'sim', 'index.js'))) {
       setStep(job, 'sim');
-      await runStep(job, process.execPath, [...TSX, 'scripts/setup-sim.ts', '--data', DATA, '--root', SIM_ROOT, '--only', version.short]);
+      await runStep(job, process.execPath, [...stepArgs('setup-sim', BUNDLED, APP_DIR), '--data', DATA, '--root', SIM_ROOT, '--only', version.short]);
     }
 
     setStep(job, 'export');
     await runStep(job, process.execPath, [
-      ...TSX, 'scripts/engine-export.ts',
+      ...stepArgs('engine-export', BUNDLED, APP_DIR),
       '--id', id, '--every', '1', '--rollouts', '0',
       '--data', DATA, '--model', model, '--sim-root', SIM_ROOT, '--out', states,
     ]);
@@ -233,10 +252,13 @@ async function runJob(job: Job): Promise<void> {
 
     setStep(job, 'search');
     job.progress = { done: 0, total };
-    await runStep(job, PYTHON, ['tools/engine/search.py', states, results, '--iterations', ITERATIONS], (line) => {
+    const searchStarted = Date.now();
+    await runStep(job, PYTHON, ['tools/engine/search.py', states, results, ...searchArguments(SEARCH)], (line) => {
       const done = searchedSoFar(line);
       if (done !== null) job.progress = { done: Math.min(done, total), total };
     });
+    const searchSeconds = (Date.now() - searchStarted) / 1000;
+    console.log(`[${id}] search took ${searchSeconds.toFixed(0)}s for ${total} positions (${(searchSeconds / total).toFixed(1)}s each), ${describeSearch(SEARCH)}`);
 
     setStep(job, 'report');
     const review = buildReviewData(parseJsonl<ExportedPosition>(await readFile(states, 'utf8')), parseJsonl<EnginePositionResult>(await readFile(results, 'utf8')), id, {
@@ -371,8 +393,9 @@ process.on('SIGINT', () => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`PS Review helper is running at http://127.0.0.1:${PORT}`);
-  console.log(`  project:  ${ROOT}`);
+  console.log(`  project:  ${ROOT}${BUNDLED ? '   (packaged)' : ''}`);
   console.log(`  python:   ${PYTHON}${pythonOk ? '' : '   <- NOT FOUND, pass --python'}`);
   console.log(`  sims in:  ${SIM_ROOT}`);
+  console.log(`  search:   ${describeSearch(SEARCH)}`);
   console.log('Leave this window open while you review games. Press Ctrl+C to stop.');
 });
