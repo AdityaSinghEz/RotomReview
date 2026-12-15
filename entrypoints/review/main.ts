@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { loadLog } from '../../lib/archive/logs';
 import { loadReview, saveReview } from '../../lib/archive/reviews';
+import { boardsFromLog, turnOf, type BoardTurn } from '../../lib/battle/board';
 import { BattleTracker } from '../../lib/battle/state';
 import { describeAction } from '../../lib/battle/summary';
 import { replayMatchesRoom } from '../../lib/catalog/record';
@@ -10,9 +11,11 @@ import type { CatalogRecord, GameResult } from '../../lib/catalog/types';
 import { HelperClient } from '../../lib/helper/client';
 import { STEP_TEXT, type HelperInfo, type JobStatus } from '../../lib/helper/protocol';
 import { replayIdFromLink } from '../../lib/replay/link';
-import type { ReviewData, Slot } from '../../lib/review/review-data';
+import type { MoveReview, ReviewData, Slot } from '../../lib/review/review-data';
+import { boardHtml, type Callouts, type Phase } from '../../lib/ui/board';
 import { escapeText, evalChart, formDots, healthChart, resultBar } from '../../lib/ui/charts';
 import {
+  badge,
   evalMarks,
   evalPoints,
   keyMomentsHtml,
@@ -25,7 +28,7 @@ import {
   turnCell,
   verdictGuideHtml,
 } from '../../lib/ui/engine-view';
-import { clampIndex, indexOfTurn, stepperHtml, stepToMoment, type TurnContext } from '../../lib/ui/stepper';
+import { cardHtml, chanceAt, clampIndex, controlsHtml, evalBarHtml, indexOfTurn, moveListHtml, stepToMoment, type TurnContext } from '../../lib/ui/stepper';
 import { momentsOf, seriesOf, slotOf, statsOf } from '../../lib/ui/summary';
 
 /**
@@ -320,7 +323,7 @@ async function talkToHelper(record: CatalogRecord, section: HTMLElement, token: 
 }
 
 /** The turn table: what each side did, with the engine's verdict under each move when there is a review. */
-function turnTable(state: NonNullable<ReturnType<BattleTracker['get']>>, you: 'p1' | 'p2', review: ReviewData | null, reviewSlot: Slot | null): string {
+function turnTable(state: NonNullable<ReturnType<BattleTracker['get']>>, you: 'p1' | 'p2', review: ReviewData | null, reviewSlot: Slot | null, linkable: (turn: number) => boolean): string {
   const other = you === 'p1' ? 'p2' : 'p1';
   let html = '<table><thead><tr><th>Turn</th><th>You</th><th>Opponent</th></tr></thead><tbody>';
   for (const turn of state.turns) {
@@ -334,7 +337,7 @@ function turnTable(state: NonNullable<ReturnType<BattleTracker['get']>>, you: 'p
       const mine = slot === you;
       return text + turnCell(review, turn.turn, mine ? reviewSlot : reviewSlot === 'p1' ? 'p2' : 'p1');
     };
-    const jump = review !== null && reviewSlot !== null && review.turns.some((t) => t.turn === turn.turn);
+    const jump = linkable(turn.turn);
     const number = turn.turn === 0 ? 'Leads' : jump ? `<button type="button" class="turn-link" data-turn="${turn.turn}">${turn.turn}</button>` : String(turn.turn);
     html += `<tr${jump ? ` data-turn="${turn.turn}"` : ''}><td class="num">${number}</td><td>${say(you)}</td><td>${say(other)}</td></tr>`;
   }
@@ -351,9 +354,39 @@ function actionLines(state: NonNullable<ReturnType<BattleTracker['get']>>, turnN
 /** The key handler of the review on screen, so the next game's review can replace it. */
 let stepperKeys: ((event: KeyboardEvent) => void) | null = null;
 
+/** Stops the autoplay of the review on screen, if it is running. */
+let stopPlay: (() => void) | null = null;
+
+/** Removes what the review on screen left behind: its key handler and its autoplay timer. */
 function dropKeys(): void {
   if (stepperKeys !== null) document.removeEventListener('keydown', stepperKeys);
   stepperKeys = null;
+  if (stopPlay !== null) stopPlay();
+  stopPlay = null;
+}
+
+/**
+ * Swaps in a plainer picture when a sprite fails to load, and marks it broken when that fails too.
+ *
+ * Image errors do not bubble, so this listens in the capture phase on a container that outlives the
+ * scene's redraws.
+ */
+function watchSprites(root: HTMLElement): void {
+  root.addEventListener(
+    'error',
+    (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement) || !img.classList.contains('sprite')) return;
+      const next = img.dataset.fallback ?? '';
+      if (next !== '') {
+        img.dataset.fallback = '';
+        img.src = next;
+      } else {
+        img.classList.add('broken');
+      }
+    },
+    true,
+  );
 }
 
 /** What the page can ask of the review on screen. */
@@ -362,29 +395,45 @@ interface ReviewView {
   select(turn: number): void;
 }
 
+/** How long autoplay stays on each turn. */
+const PLAY_MS = 1600;
+
 /**
- * Draws the engine review in a box: the win-chance timeline, the turn viewer, the scores and the
- * biggest mistakes. Picking a turn anywhere (the timeline, the mistakes list, the buttons, the arrow
- * keys) shows it in the viewer and marks it on the timeline.
+ * Draws the engine review as a game-review screen: the win-chance bar beside the battle scene with
+ * the step buttons under it, and beside them the review card for the turn, the list of turns and the
+ * win-chance timeline. Picking a turn anywhere (the timeline, the list, the mistakes list, the
+ * buttons, the arrow keys, autoplay) shows it everywhere and marks it on the timeline.
  *
  * Returns `null` when the review has no turns.
  */
-function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: ReturnType<BattleTracker['get']>, you: 'p1' | 'p2' | null): ReviewView | null {
+function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: ReturnType<BattleTracker['get']>, you: 'p1' | 'p2' | null, boards: readonly BoardTurn[]): ReviewView | null {
   dropKeys();
   if (review.turns.length === 0) {
     host.innerHTML = '<div class="note">This review has no turns to show.</div>';
     return null;
   }
+  const hasBoard = boards.length > 0 && you !== null;
   host.innerHTML =
-    '<section class="panel timeline"><div class="panel-head"><h3>Win chance</h3><p class="hint">Your chance of winning at the start of each turn. Select a turn to look at it.</p></div>' +
+    '<div class="workspace"><div class="stage"><div class="stage-row"><div class="vbar-col" data-slot="vbar"></div>' +
+    `<section class="panel board" data-slot="board" aria-label="The battle">${hasBoard ? '' : '<p class="meta">The log for this game was not saved, so there is no battle to show. The review below still works.</p>'}</section></div>` +
+    '<div data-slot="controls"></div></div>' +
+    '<aside class="rail"><section class="panel card" data-slot="viewer"></section>' +
+    '<section class="panel"><div class="panel-head"><h3>Turns</h3><p class="hint">Select a turn to look at it. A mark shows how the engine graded each move.</p></div><div class="turns-box" data-slot="turns"></div></section>' +
+    '<section class="panel timeline"><div class="panel-head"><h3>Win chance</h3><p class="hint">Your chance of winning at the start of each turn.</p></div>' +
     '<div class="chart-wrap" data-slot="chart"></div>' +
-    '<div class="legend"><span><i class="key error"></i>Your mistake or blunder</span><span><i class="key gift"></i>Opponent\'s mistake or blunder</span></div></section>' +
-    '<div class="review-grid"><section class="panel viewer" data-slot="viewer"></section><div class="side-stack">' +
+    '<div class="legend"><span><i class="key error"></i>Your mistake or blunder</span><span><i class="key gift"></i>Opponent\'s mistake or blunder</span></div></section></aside></div>' +
+    '<div class="below">' +
     `<section class="panel"><div class="panel-head"><h3>Move scores</h3><p class="hint">Average out of 100 over every move the engine could grade.</p></div>${scorePanelHtml(review, slot)}</section>` +
-    `<section class="panel"><div class="panel-head"><h3>Your biggest mistakes</h3></div>${keyMomentsHtml(review, slot)}</section></div></div>`;
+    `<section class="panel"><div class="panel-head"><h3>Your biggest mistakes</h3></div>${keyMomentsHtml(review, slot)}</section></div>`;
 
-  const chartBox = host.querySelector<HTMLElement>('[data-slot="chart"]') as HTMLElement;
-  const viewer = host.querySelector<HTMLElement>('[data-slot="viewer"]') as HTMLElement;
+  const slotBox = (name: string): HTMLElement => host.querySelector<HTMLElement>(`[data-slot="${name}"]`) as HTMLElement;
+  const chartBox = slotBox('chart');
+  const viewer = slotBox('viewer');
+  const boardBox = slotBox('board');
+  const barBox = slotBox('vbar');
+  const controlsBox = slotBox('controls');
+  const turnsBox = slotBox('turns');
+  watchSprites(boardBox);
   const points = evalPoints(review, slot);
   const marks = evalMarks(review, slot);
   const tip = document.createElement('div');
@@ -392,52 +441,120 @@ function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: R
   tip.hidden = true;
 
   let position = 0;
+  let playing = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = (): void => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    playing = false;
+  };
+  stopPlay = stop;
   const contextFor = (index: number): TurnContext | undefined => {
     const turn = review.turns[index];
     if (state === undefined || state === null || you === null || turn === undefined) return undefined;
     return { you: actionLines(state, turn.turn, you), them: actionLines(state, turn.turn, you === 'p1' ? 'p2' : 'p1') };
   };
+  /** The move each side played, with its verdict, to show beside its Pokémon once the turn is over. */
+  const calloutsFor = (index: number): Callouts => {
+    const turn = review.turns[index];
+    if (turn === undefined || you === null) return {};
+    const text = (move: MoveReview): string => `${escapeText(move.label)} ${badge(move)}`;
+    const foe = you === 'p1' ? 'p2' : 'p1';
+    const foeSlot = slot === 'p1' ? 'p2' : 'p1';
+    return { [you]: text(turn.sides[slot]), [foe]: text(turn.sides[foeSlot]) };
+  };
+  /** Which moment of the turn the scene shows; kept while stepping so the choice sticks. */
+  let phase: Phase = 'start';
+  const drawBoard = (focusPhase: boolean): void => {
+    if (!hasBoard || you === null) return;
+    const turn = turnOf(boards, review.turns[position]?.turn ?? -1);
+    boardBox.innerHTML = turn === undefined ? '<p class="meta">The board for this turn was not saved.</p>' : boardHtml(turn, you, phase, calloutsFor(position));
+    if (focusPhase) boardBox.querySelector<HTMLButtonElement>(`button[data-phase="${phase}"]`)?.focus();
+  };
   /** The width the chart was last drawn at, so a resize only redraws it when the width really changed. */
   let drawnWidth = 0;
   const drawChart = (): void => {
     // Drawn at the width it is shown at, so its text keeps its size on a narrow screen.
-    drawnWidth = Math.round(Math.min(760, Math.max(300, chartBox.clientWidth || 720)));
-    const chart = evalChart(points, marks, drawnWidth, drawnWidth < 520 ? 220 : 260, review.turns[position]?.turn ?? null);
+    drawnWidth = Math.round(Math.min(760, Math.max(280, chartBox.clientWidth || 420)));
+    const chart = evalChart(points, marks, drawnWidth, drawnWidth < 520 ? 170 : 220, review.turns[position]?.turn ?? null);
     chartBox.innerHTML = chart === '' ? '<p class="meta">There are too few turns to draw a chart.</p>' : chart;
     chartBox.append(tip);
   };
   const show = (index: number, focus: string | null): void => {
     position = clampIndex(review, index);
-    viewer.innerHTML = `${stepperHtml(review, slot, position, contextFor(position))}<p class="kbd-tip">Tip: the ← and → keys step through the turns.</p>`;
+    barBox.innerHTML = evalBarHtml(chanceAt(review, slot, position));
+    drawBoard(false);
+    controlsBox.innerHTML = controlsHtml(position, review.turns.length, playing);
+    viewer.innerHTML = cardHtml(review, slot, position, contextFor(position));
+    turnsBox.innerHTML = moveListHtml(review, slot, position);
+    const row = turnsBox.querySelector<HTMLElement>('button[aria-current="true"]');
+    // Scroll the list itself, never the page, so the scene stays where it is.
+    if (row !== null) turnsBox.scrollTop = Math.max(0, row.offsetTop - turnsBox.clientHeight / 2 + row.clientHeight / 2);
     drawChart();
-    if (focus !== null) viewer.querySelector<HTMLButtonElement>(`button[data-step="${focus}"]:not([disabled])`)?.focus();
+    if (focus !== null) host.querySelector<HTMLButtonElement>(`button[data-step="${focus}"]:not([disabled])`)?.focus();
+  };
+  const jumpTo = (index: number): void => {
+    stop();
+    show(index, null);
   };
   const go = (step: string): void => {
+    if (step === 'play') {
+      if (playing) stop();
+      else {
+        playing = true;
+        timer = setInterval(() => {
+          if (position >= review.turns.length - 1) {
+            stop();
+            show(position, null);
+          } else show(position + 1, null);
+        }, PLAY_MS);
+      }
+      show(position, 'play');
+      return;
+    }
+    stop();
     const moment = (direction: 1 | -1): number => stepToMoment(review, slot, position, direction) ?? position;
-    const next: Record<string, number> = { prev: position - 1, next: position + 1, 'prev-moment': moment(-1), 'next-moment': moment(1) };
+    const next: Record<string, number> = {
+      first: 0,
+      prev: position - 1,
+      next: position + 1,
+      last: review.turns.length - 1,
+      'prev-moment': moment(-1),
+      'next-moment': moment(1),
+    };
     if (step in next) show(next[step] as number, step);
   };
   const select = (turn: number): void => {
     const index = indexOfTurn(review, turn);
     if (index === null) return;
-    show(index, null);
+    jumpTo(index);
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    viewer.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+    slotBox('board').scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
   };
 
-  viewer.addEventListener('click', (event) => {
-    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-step]');
-    if (button !== null && !button.disabled) go(button.dataset.step ?? '');
-  });
   host.addEventListener('click', (event) => {
-    const moment = (event.target as Element).closest<HTMLElement>('button.moment');
-    if (moment !== null) select(Number(moment.dataset.turn));
+    const target = event.target as Element;
+    const step = target.closest<HTMLButtonElement>('button[data-step]');
+    if (step !== null && !step.disabled) return go(step.dataset.step ?? '');
+    const moment = target.closest<HTMLElement>('button.moment');
+    if (moment !== null) return select(Number(moment.dataset.turn));
+    const row = target.closest<HTMLElement>('button.turnrow');
+    if (row !== null) {
+      const index = indexOfTurn(review, Number(row.dataset.turn));
+      if (index !== null) jumpTo(index);
+    }
+  });
+  boardBox.addEventListener('click', (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-phase]');
+    if (button === null) return;
+    phase = button.dataset.phase === 'after' ? 'after' : 'start';
+    drawBoard(true);
   });
   const hitOf = (event: Event): SVGElement | null => (event.target as Element | null)?.closest<SVGElement>('rect.hit') ?? null;
   chartBox.addEventListener('click', (event) => {
     const hit = hitOf(event);
     const index = hit === null ? null : indexOfTurn(review, Number(hit.dataset.turn));
-    if (index !== null) show(index, null);
+    if (index !== null) jumpTo(index);
   });
   chartBox.addEventListener('pointermove', (event) => {
     const hit = hitOf(event);
@@ -469,10 +586,76 @@ function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: R
   show(0, null);
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => {
-      if (chartBox.clientWidth > 0 && Math.abs(Math.min(760, Math.max(300, chartBox.clientWidth)) - drawnWidth) > 8) drawChart();
+      if (chartBox.clientWidth > 0 && Math.abs(Math.min(760, Math.max(280, chartBox.clientWidth)) - drawnWidth) > 8) drawChart();
     }).observe(chartBox);
   }
   return { select };
+}
+
+/**
+ * Draws the game turn by turn from its log alone, for a game with no engine review.
+ *
+ * The player can step with the buttons, drag the slider or use the arrow keys.
+ */
+function mountBoardOnly(host: HTMLElement, boards: readonly BoardTurn[], you: 'p1' | 'p2'): ReviewView {
+  dropKeys();
+  host.innerHTML =
+    '<section class="panel board-only"><div class="panel-head"><h3>Replay the game</h3><p class="hint">Step through the game one turn at a time. This does not need an engine review.</p></div>' +
+    '<div class="scrub"><button type="button" class="btn" data-step="prev">‹ Previous</button>' +
+    `<input type="range" min="0" max="${boards.length - 1}" value="0" step="1" aria-label="Turn" />` +
+    '<button type="button" class="btn" data-step="next">Next ›</button><output class="scrub-label" aria-live="polite"></output></div>' +
+    '<div class="board" data-slot="board"></div></section>';
+  const boardBox = host.querySelector<HTMLElement>('[data-slot="board"]') as HTMLElement;
+  watchSprites(boardBox);
+  const slider = host.querySelector<HTMLInputElement>('input[type="range"]') as HTMLInputElement;
+  const label = host.querySelector<HTMLOutputElement>('output') as HTMLOutputElement;
+  const prev = host.querySelector<HTMLButtonElement>('button[data-step="prev"]') as HTMLButtonElement;
+  const next = host.querySelector<HTMLButtonElement>('button[data-step="next"]') as HTMLButtonElement;
+  const last = boards[boards.length - 1]?.turn ?? 0;
+  let index = 0;
+  let phase: Phase = 'start';
+  const draw = (focusPhase: boolean): void => {
+    const turn = boards[index] as BoardTurn;
+    boardBox.innerHTML = boardHtml(turn, you, phase);
+    slider.value = String(index);
+    slider.setAttribute('aria-valuetext', turn.turn === 0 ? 'The leads' : `Turn ${turn.turn} of ${last}`);
+    label.textContent = turn.turn === 0 ? 'The leads' : `Turn ${turn.turn} of ${last}`;
+    prev.disabled = index === 0;
+    next.disabled = index === boards.length - 1;
+    if (focusPhase) boardBox.querySelector<HTMLButtonElement>(`button[data-phase="${phase}"]`)?.focus();
+  };
+  const move = (to: number): void => {
+    index = Math.min(boards.length - 1, Math.max(0, to));
+    draw(false);
+  };
+  prev.addEventListener('click', () => move(index - 1));
+  next.addEventListener('click', () => move(index + 1));
+  slider.addEventListener('input', () => move(Number(slider.value)));
+  boardBox.addEventListener('click', (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-phase]');
+    if (button === null) return;
+    phase = button.dataset.phase === 'after' ? 'after' : 'start';
+    draw(true);
+  });
+  stepperKeys = (event: KeyboardEvent): void => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tag = (event.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'ArrowLeft') move(index - 1);
+    else if (event.key === 'ArrowRight') move(index + 1);
+    else return;
+    event.preventDefault();
+  };
+  document.addEventListener('keydown', stepperKeys);
+  move(boards.length > 1 ? 1 : 0);
+  return {
+    select(turn: number): void {
+      const found = boards.findIndex((t) => t.turn === turn);
+      if (found >= 0) move(found);
+      const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      host.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+    },
+  };
 }
 
 /** A fold-away section: a title that opens and closes a body. */
@@ -494,6 +677,9 @@ async function renderDetail(record: CatalogRecord): Promise<void> {
   const you = state ? slotOf(state, record.account) : null;
   const reviewSlot = review === null ? null : slotFromPlayers(review.players, record.account);
   const reviewShown = review !== null && reviewSlot !== null;
+  const boards = chunks === null ? [] : boardsFromLog(chunks);
+  /** True for a turn the page can open: one in the review, or, with no review, one with a board. */
+  const linkable = (turn: number): boolean => (reviewShown ? review.turns.some((t) => t.turn === turn) : you !== null && turn > 0 && boards.some((t) => t.turn === turn));
 
   let head =
     `<div class="game-head"><h2 class="game-title">You vs ${escapeText(record.opponent)}</h2><div class="game-meta"><span class="pill ${record.result}">${escapeText(resultWord(record))}</span>` +
@@ -511,7 +697,8 @@ async function renderDetail(record: CatalogRecord): Promise<void> {
   folds.className = 'folds';
 
   let view: ReviewView | null = null;
-  if (reviewShown) view = mountReview(reviewHost, review, reviewSlot, state, you);
+  if (reviewShown) view = mountReview(reviewHost, review, reviewSlot, state, you, boards);
+  else if (you !== null && boards.length > 0) view = mountBoardOnly(reviewHost, boards, you);
   else dropKeys();
 
   if (state && you !== null) {
@@ -528,7 +715,7 @@ async function renderDetail(record: CatalogRecord): Promise<void> {
       '<span><i class="key ko"></i>Knockout</span><span><i class="key tera"></i>Terastallized</span></div>' +
       healthChart(seriesOf(state, you), momentsOf(state, you)) +
       (reviewShown ? `<h4>Swings of luck</h4>${luckHtml(review, reviewSlot)}` : '');
-    folds.innerHTML = fold('All turns', turnTable(state, you, review, reviewSlot), !reviewShown) + fold('Game stats', statsHtml, false);
+    folds.innerHTML = fold('All turns', turnTable(state, you, review, reviewSlot, linkable), !reviewShown && view === null) + fold('Game stats', statsHtml, false);
   } else if (reviewShown) {
     folds.innerHTML = fold('All turns', reviewTurnsTable(review, reviewSlot), false) + fold('Game stats', `<h4>Swings of luck</h4>${luckHtml(review, reviewSlot)}`, false);
   } else if (chunks === null) {
