@@ -263,6 +263,8 @@ npm run helper -- --python .venv\Scripts\python.exe
 
 Then press **Run engine review** on a game that has a replay. The helper downloads the replay, builds the Showdown version it needs if that is missing, exports every turn, searches each position and sends the result back. The page shows the progress and keeps the finished review in the extension's storage, so it opens again without the helper. The review shows your chance of winning by turn, a verdict and score for every move of both players, the moves where you were read, and the costliest mistakes.
 
+To change how hard the engine searches, start the helper with `--threads N` (use more cores), `--q-iterations N` (the effort of the equal-effort values, default 4000; `0` turns them off) or `--iterations N` (the main search, default 40000). When a review ends, the helper prints how many seconds the search took per position. These settings have not been compared against the defaults for grade accuracy, so check a game at both settings before relying on faster ones.
+
 The helper listens only on `127.0.0.1`, answers only requests that come from the extension, and accepts nothing but a replay id. It has not been checked against stronger players: treat the grades as the engine's opinion.
 
 ## License
