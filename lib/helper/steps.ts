@@ -25,3 +25,21 @@ export function stepArgs(name: StepName, bundled: boolean, appDir: string): stri
   if (!bundled) return ['--import', 'tsx', `scripts/${name}.ts`];
   return [`${appDir.replace(/[\\/]+$/, '')}/${name}.mjs`];
 }
+
+/**
+ * A copy of `env` with `dirs` put in front of the program search path.
+ *
+ * The packaged Windows helper carries its own Node and Git and finds them by putting their folders first, so the steps
+ * that start `git` and `npm` work on a computer that has neither installed. Windows names the variable `Path` and
+ * compares names without regard to case, while a plain object does not, so the existing spelling is reused instead of
+ * adding a second variable that the child would ignore.
+ *
+ * @param delimiter - The separator between folders: `;` on Windows, `:` elsewhere.
+ */
+export function withPath(env: NodeJS.ProcessEnv, dirs: readonly string[], delimiter: string): NodeJS.ProcessEnv {
+  if (dirs.length === 0) return { ...env };
+  const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+  const existing = env[key];
+  const front = dirs.join(delimiter);
+  return { ...env, [key]: existing === undefined || existing === '' ? front : `${front}${delimiter}${existing}` };
+}

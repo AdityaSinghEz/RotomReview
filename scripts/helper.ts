@@ -5,6 +5,7 @@
  *   npm run helper
  *   npm run helper -- --python .venv\Scripts\python.exe --sim-root .. --port 8765
  *   npm run helper -- --threads 4 --q-iterations 2000
+ *   npm run helper -- --model path\to\model-rich.json
  *
  * `--iterations`, `--threads` and `--q-iterations` set how hard the engine searches (see
  * `lib/helper/settings.ts`). The seconds each review's search took is printed when it ends.
@@ -23,13 +24,13 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkRequest, corsHeaders, safeReplayId } from '../lib/helper/guard';
 import { countLines, searchedSoFar, splitLines, tail } from '../lib/helper/progress';
 import { describeSearch, parseSearchSettings, searchArguments } from '../lib/helper/settings';
-import { isBundled, stepArgs } from '../lib/helper/steps';
+import { isBundled, stepArgs, withPath } from '../lib/helper/steps';
 import { HELPER_PORT, STEP_TEXT, type HelperInfo, type JobProgress, type JobStatus, type JobStep } from '../lib/helper/protocol';
 import { simFolderName, versionFromInputLog } from '../lib/replay/version';
 import type { EnginePositionResult } from '../lib/review/engine-results';
@@ -79,11 +80,20 @@ const { values } = parseArgs({
     iterations: { type: 'string' },
     threads: { type: 'string' },
     'q-iterations': { type: 'string' },
+    model: { type: 'string' },
   },
 });
 const PORT = Number(values.port);
 const DATA = resolve(ROOT, values.data ?? 'data');
 const SIM_ROOT = resolve(ROOT, values['sim-root'] ?? '..');
+/** The trained model the export step reads: the one given, or `model-rich.json` in the data folder. */
+const MODEL = values.model === undefined ? join(DATA, 'model-rich.json') : resolve(ROOT, values.model);
+
+/**
+ * The program folders the packaged helper carries, put first on the search path of the steps it starts so that `git`
+ * and `npm` are found on a computer that has neither. Empty in the project, which uses the computer's own.
+ */
+const BUNDLED_TOOLS = BUNDLED ? ['runtime/node', 'runtime/git/cmd'].map((dir) => join(ROOT, dir)).filter((dir) => existsSync(dir)) : [];
 
 let SEARCH: ReturnType<typeof parseSearchSettings>;
 try {
@@ -155,7 +165,7 @@ function runStep(job: Job, command: string, args: string[], onLine?: (line: stri
     const child = spawn(command, args, {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
+      env: { ...withPath(process.env, BUNDLED_TOOLS, delimiter), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', GIT_TERMINAL_PROMPT: '0' },
     });
     job.child = child;
     const pending = { out: '', err: '' };
@@ -224,7 +234,7 @@ async function runJob(job: Job): Promise<void> {
   try {
     if (!pythonOk) pythonOk = pythonWorks();
     if (!pythonOk) throw new Error(`Python was not found (${PYTHON}). Start the helper with --python .venv\\Scripts\\python.exe`);
-    const model = join(DATA, 'model-rich.json');
+    const model = MODEL;
     if (!existsSync(model)) throw new Error(`${model} is missing. The export step needs it (npm run model:train-rich).`);
 
     setStep(job, 'download');
@@ -303,7 +313,7 @@ function cancelRunning(): void {
 
 function info(): HelperInfo {
   if (!pythonOk) pythonOk = pythonWorks();
-  return { app: 'ps-review-helper', python: pythonOk, model: existsSync(join(DATA, 'model-rich.json')), currentId: running?.id ?? null };
+  return { app: 'ps-review-helper', python: pythonOk, model: existsSync(MODEL), currentId: running?.id ?? null };
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {

@@ -1,0 +1,32 @@
+{
+  "featureNames": [
+    "remaining",
+    "teamHp",
+    "activeHp",
+    "status",
+    "attackBoost",
+    "defenseBoost",
+    "speedBoost",
+    "hazards",
+    "speed",
+    "offense"
+  ],
+  "weights": [
+    0.32766955713371343,
+    0.7973869414001251,
+    0.149150210978172,
+    0.24441825324694363,
+    0.1537601345390101,
+    0.14179819464340399,
+    0.01562618798885842,
+    0.1470896570384568,
+    0.06948277197608921,
+    0.12422787592794415
+  ],
+  "meta": {
+    "l2": 1,
+    "testPercent": 20,
+    "trainPositions": 198032,
+    "testPositions": 11608
+  }
+}

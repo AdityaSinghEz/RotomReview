@@ -74,12 +74,13 @@ async function main(): Promise<void> {
     await mkdir(dirname(join(out, file)), { recursive: true });
     await copyFile(resolve(file), join(out, file));
   }
-  const model = resolve('data', 'model-rich.json');
-  if (existsSync(model)) {
+  // The committed copy under tools/engine is used when the training output in data/ (which is not committed) is absent.
+  const model = [resolve('data', 'model-rich.json'), resolve('tools', 'engine', 'model-rich.json')].find((path) => existsSync(path));
+  if (model !== undefined) {
     await mkdir(join(out, 'data'), { recursive: true });
     await copyFile(model, join(out, 'data', 'model-rich.json'));
   } else {
-    console.warn('data/model-rich.json was not found, so it is not in the package. The engine review needs it (npm run model:train-rich).');
+    console.warn('No model-rich.json in data/ or tools/engine/, so it is not in the package. The engine review needs it (npm run model:train-rich).');
   }
   await writeFile(join(out, 'README.txt'), README);
   console.log(`\nPackaged the helper in ${out}\nRun it: node ${join(values.out ?? 'helper-dist', 'app', 'helper.mjs')} --python <python>`);

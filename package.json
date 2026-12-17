@@ -26,7 +26,8 @@
     "review:game": "tsx scripts/review-game.ts",
     "states:build": "tsx scripts/build-states.ts",
     "selfplay": "tsx scripts/self-play.ts",
-    "model:train-rich": "tsx scripts/train-rich.ts"
+    "model:train-rich": "tsx scripts/train-rich.ts",
+    "helper:build": "tsx scripts/package-helper.ts"
   },
   "devDependencies": {
     "@pkmn/randoms": "^0.10.11",
