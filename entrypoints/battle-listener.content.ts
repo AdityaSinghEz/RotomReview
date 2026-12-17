@@ -3,12 +3,10 @@ import { LiveArchive } from '../lib/archive/live';
 import { BattleTracker } from '../lib/battle/state';
 import { decisionTable } from '../lib/battle/summary';
 import { accountFromMessage, replayIdFromMessage } from '../lib/catalog/record';
+import { ReplaySaver, noticeText } from '../lib/catalog/replay-save';
 import { loadCatalog, saveReplayId } from '../lib/catalog/storage';
 import { findGameForReplay, needsReplay } from '../lib/catalog/store';
 import { BRIDGE_SOURCE, isRawMessage, type SendCommandMessage } from '../lib/messaging';
-
-/** Pause between the two commands, so the server handles them in order. */
-const COMMAND_GAP_MS = 1500;
 
 /** How long after a message the game's log is written to storage. */
 const FLUSH_DELAY_MS = 1000;
@@ -25,7 +23,8 @@ function sendCommand(roomId: string, text: string): void {
  * Receives raw server messages from the MAIN-world hook and keeps every game the signed-in
  * account plays. A game is written down while it is played, so one that is forfeited, left or cut
  * off by closing the tab is still kept. When a game ends, a private replay is saved (the engine review
- * needs it) and the replay's link is recorded when the server confirms it.
+ * needs it) and the replay's link is recorded when the server confirms it. The save is sent at once
+ * if the page is hidden before it went out, and once more if the server never confirms it.
  */
 export default defineContentScript({
   matches: ['https://play.pokemonshowdown.com/*'],
@@ -35,6 +34,11 @@ export default defineContentScript({
     const tracker = new BattleTracker();
     const archive = new LiveArchive(browser.storage.local);
     const saved = new Set<string>();
+    const saver = new ReplaySaver({
+      send: sendCommand,
+      onGiveUp: (roomId) =>
+        console.warn(`[ps-review] no replay confirmation for ${roomId}; the server did not accept the save, see the notices above`),
+    });
     let account: string | null = null;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     console.info('[ps-review] listener ready (v0.6.0, every game and its replay are saved)');
@@ -52,8 +56,7 @@ export default defineContentScript({
           if (!needsReplay(await loadCatalog(browser.storage.local), account, roomId)) return;
           saved.add(roomId);
           // Private first, so the replay is not listed publicly.
-          sendCommand(roomId, '/hidereplay');
-          setTimeout(() => sendCommand(roomId, '/savereplay'), COMMAND_GAP_MS);
+          saver.request(roomId);
           console.info(`[ps-review] saving a private replay for ${roomId}; keep this tab open for a few seconds`);
         } catch (error) {
           console.warn('[ps-review] could not start the replay save', error);
@@ -67,9 +70,14 @@ export default defineContentScript({
     });
 
     // The page can close in the middle of a game; write the log while it still can.
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', () => {
+      saver.flushNow();
+      flush();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flush();
+      if (document.visibilityState !== 'hidden') return;
+      saver.flushNow();
+      flush();
     });
 
     window.addEventListener('message', (event: MessageEvent) => {
@@ -94,11 +102,18 @@ export default defineContentScript({
             const game = findGameForReplay(await loadCatalog(browser.storage.local), signedIn, replayId);
             if (game === null) return;
             await saveReplayId(browser.storage.local, signedIn, game.roomId, replayId);
+            saver.confirm(game.roomId);
             console.info(`[ps-review] replay saved for ${game.roomId}: ${replayId}`);
           } catch (error) {
             console.warn('[ps-review] could not store the replay id', error);
           }
         })();
+      }
+
+      // While a save is waiting for the server, show any notice that could explain a refusal.
+      if (replayId === null && saver.hasPending()) {
+        const notice = noticeText(data);
+        if (notice !== null) console.warn(`[ps-review] server notice during a replay save: ${notice}`);
       }
 
       tracker.ingest(data);
