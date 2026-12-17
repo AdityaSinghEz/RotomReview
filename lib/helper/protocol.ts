@@ -88,3 +88,6 @@ export const STEP_TEXT: Record<JobStep, string> = {
   search: 'The engine is searching every turn',
   report: 'Writing the review',
 };
+
+/** Where the packaged helper is downloaded: the newest release of the project on GitHub. */
+export const HELPER_DOWNLOAD_URL = 'https://github.com/AdityaSinghEz/showdown-extension/releases/latest';

@@ -9,7 +9,7 @@ import { loadCatalog, saveReplayId } from '../../lib/catalog/storage';
 import { accountNames, describeRecord, listForAccount, replayStatus, reviewCommand } from '../../lib/catalog/store';
 import type { CatalogRecord, GameResult } from '../../lib/catalog/types';
 import { HelperClient } from '../../lib/helper/client';
-import { STEP_TEXT, type HelperInfo, type JobStatus } from '../../lib/helper/protocol';
+import { HELPER_DOWNLOAD_URL, STEP_TEXT, type HelperInfo, type JobStatus } from '../../lib/helper/protocol';
 import { replayIdFromLink } from '../../lib/replay/link';
 import type { MoveReview, ReviewData, Slot } from '../../lib/review/review-data';
 import { boardHtml, type Callouts, type Phase } from '../../lib/ui/board';
@@ -208,17 +208,18 @@ function drawEngine(section: HTMLElement, record: CatalogRecord, view: EngineVie
     case 'offline': {
       const command = reviewCommand(record);
       html +=
-        '<p>The engine runs on your computer through a small helper program, and it is not running.</p>' +
-        '<p class="meta">Open PowerShell in the project folder and run this, then leave the window open:</p><pre>npm run helper</pre>' +
+        '<p>The engine review is optional. It runs on your computer through the free PS Review helper, and the helper is not running.</p>' +
+        `<p class="meta">Download it, start it, and leave its window open while you review games. You only set it up once.</p>` +
+        `<p><a class="button primary" href="${HELPER_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">Get the helper</a></p>` +
         '<button type="button" class="primary" data-action="status">Check again</button>' +
-        (command === null ? '' : `<details><summary>Or run the review by hand</summary><pre>${escapeText(command)}</pre></details>`);
+        (command === null ? '' : `<details><summary>Developers: run the review by hand</summary><pre>${escapeText(command)}</pre></details>`);
       break;
     }
     case 'ready': {
       const { info } = view;
       const problems: string[] = [];
-      if (!info.python) problems.push('The helper cannot find Python. Stop it and start it with <code>npm run helper -- --python .venv\\Scripts\\python.exe</code>.');
-      if (!info.model) problems.push('<code>data/model-rich.json</code> is missing, which the first step needs (<code>npm run model:train-rich</code>).');
+      if (!info.python) problems.push('The helper cannot find its Python. If you installed the helper from the download, extract the whole folder again and use its start file. If you run it from source, start it with <code>--python</code> pointing at your Python.');
+      if (!info.model) problems.push('The helper is missing its model file (<code>model-rich.json</code>). Download the helper again, or from source run <code>npm run model:train-rich</code>.');
       html =
         '<h3>Review this game with the engine</h3>' +
         '<p>The engine replays this game turn by turn and grades every move for both players. It takes about three minutes; the first game on a new Showdown version takes longer while that version is built.</p>' +
