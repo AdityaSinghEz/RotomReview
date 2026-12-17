@@ -4,7 +4,7 @@ Copy each block into the matching field of the developer dashboard.
 
 ## Name
 
-PS Review
+RotomReview
 
 ## Summary (132 characters or fewer)
 
@@ -16,7 +16,7 @@ Fun (or Games)
 
 ## Description
 
-PS Review is a game review for Pokémon Showdown Random Battles, in the style of a chess game review.
+RotomReview is a game review for Pokémon Showdown Random Battles, in the style of a chess game review.
 
 What it does
 • Records every singles game you play on Pokémon Showdown and keeps the log in your browser, including games you forfeit.
@@ -31,7 +31,7 @@ Your data stays with you
 
 The engine review needs the helper, which is a separate download (Windows). Without it, everything else works.
 
-Currently supports Gen 9 Random Battles (singles). PS Review is an independent project and is not affiliated with, endorsed by or sponsored by Pokémon Showdown, Nintendo, Game Freak or The Pokémon Company. Pokémon and Pokémon character names are trademarks of their respective owners.
+Currently supports Gen 9 Random Battles (singles). RotomReview is an independent project and is not affiliated with, endorsed by or sponsored by Pokémon Showdown, Nintendo, Game Freak or The Pokémon Company. Pokémon and Pokémon character names are trademarks of their respective owners.
 
 ## Single purpose
 
@@ -53,7 +53,7 @@ Review a user's own Pokémon Showdown battles: record them, show how each game w
 
 ## Privacy policy URL
 
-https://github.com/AdityaSinghEz/showdown-extension/blob/main/PRIVACY.md
+https://github.com/AdityaSinghEz/RotomReview/blob/main/PRIVACY.md
 
 ## Screenshots (take real ones, 1280×800)
 

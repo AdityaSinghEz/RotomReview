@@ -1,4 +1,4 @@
-# PS Review
+# RotomReview
 
 A browser extension for [Pokemon Showdown](https://play.pokemonshowdown.com) that saves every Gen 9 Random Battle you play and reviews it in the spirit of chess game analysis: a verdict and score for every move, Terastallization graded separately, the moments you were read, and your win chance turn by turn. The grading is done by [poke-engine](https://github.com/pmariglia/poke-engine), the search engine behind the Foul Play bot. Scope: Gen 9 Random Battles, singles.
 

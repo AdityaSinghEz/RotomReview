@@ -1,8 +1,8 @@
-# PS Review privacy policy
+# RotomReview privacy policy
 
 Last updated: December 2026
 
-PS Review is a browser extension that helps you review your own Pokémon Showdown battles. It is an independent project and is not affiliated with or endorsed by Pokémon Showdown, Nintendo, Game Freak or The Pokémon Company.
+RotomReview is a browser extension that helps you review your own Pokémon Showdown battles. It is an independent project and is not affiliated with or endorsed by Pokémon Showdown, Nintendo, Game Freak or The Pokémon Company.
 
 **The short version:** your battles stay in your browser. The extension has no server, no account, no analytics and no advertising, and the author never receives your data.
 
@@ -31,4 +31,4 @@ The extension does not sell, share, or transfer user data to anyone, and does no
 
 ## Contact
 
-Questions: open an issue at https://github.com/AdityaSinghEz/showdown-extension/issues
+Questions: open an issue at https://github.com/AdityaSinghEz/RotomReview/issues

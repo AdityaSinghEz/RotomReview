@@ -208,7 +208,7 @@ function drawEngine(section: HTMLElement, record: CatalogRecord, view: EngineVie
     case 'offline': {
       const command = reviewCommand(record);
       html +=
-        '<p>The engine review is optional. It runs on your computer through the free PS Review helper, and the helper is not running.</p>' +
+        '<p>The engine review is optional. It runs on your computer through the free RotomReview helper, and the helper is not running.</p>' +
         `<p class="meta">Download it, start it, and leave its window open while you review games. You only set it up once.</p>` +
         `<p><a class="button primary" href="${HELPER_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">Get the helper</a></p>` +
         '<button type="button" class="primary" data-action="status">Check again</button>' +

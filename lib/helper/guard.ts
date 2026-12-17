@@ -49,11 +49,11 @@ export function checkRequest(facts: RequestFacts): Decision {
     return { ok: false, status: 403, reason: 'Unexpected Host header' };
   }
   if (facts.origin !== undefined && !isExtensionOrigin(facts.origin)) {
-    return { ok: false, status: 403, reason: 'Only the PS Review extension may use this helper' };
+    return { ok: false, status: 403, reason: 'Only the RotomReview extension may use this helper' };
   }
   if (facts.method === 'GET' || facts.method === 'OPTIONS' || facts.method === 'HEAD') return { ok: true };
   if (facts.method !== 'POST') return { ok: false, status: 405, reason: 'Method not allowed' };
-  if (!isExtensionOrigin(facts.origin)) return { ok: false, status: 403, reason: 'Only the PS Review extension may start a review' };
+  if (!isExtensionOrigin(facts.origin)) return { ok: false, status: 403, reason: 'Only the RotomReview extension may start a review' };
   if (!/^application\/json\b/i.test(facts.contentType ?? '')) return { ok: false, status: 415, reason: 'Send JSON' };
   return { ok: true };
 }

@@ -402,7 +402,7 @@ process.on('SIGINT', () => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`PS Review helper is running at http://127.0.0.1:${PORT}`);
+  console.log(`RotomReview helper is running at http://127.0.0.1:${PORT}`);
   console.log(`  project:  ${ROOT}${BUNDLED ? '   (packaged)' : ''}`);
   console.log(`  python:   ${PYTHON}${pythonOk ? '' : '   <- NOT FOUND, pass --python'}`);
   console.log(`  sims in:  ${SIM_ROOT}`);

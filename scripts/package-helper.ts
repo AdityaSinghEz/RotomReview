@@ -29,13 +29,13 @@ const ENTRIES = ['helper', 'download-replays', 'setup-sim', 'engine-export'];
 /** Files copied as they are, from the project to the same place in the package. */
 const COPIED = ['tools/engine/search.py', 'tools/engine/requirements.txt'];
 
-const README = `PS Review helper (packaged)
+const README = `RotomReview helper (packaged)
 
 Run it with Node 22 or newer and Python that has poke-engine installed:
 
   node app/helper.mjs --python <path to python>
 
-Then use the review page of the PS Review extension. Leave this window open while you review games.
+Then use the review page of the RotomReview extension. Leave this window open while you review games.
 The helper listens on 127.0.0.1 only and answers only the extension's own pages.
 `;
 

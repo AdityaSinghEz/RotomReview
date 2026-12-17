@@ -22,5 +22,5 @@
 
 1. Commit `tools/engine/model-rich.json` once (copy it from `data/model-rich.json`).
 2. Tag and push: `git tag helper-v1.0.0` then `git push origin helper-v1.0.0`.
-3. The workflow `Windows helper` builds `ps-review-helper-windows.zip` and attaches it to a GitHub release. Download it on a clean Windows machine, extract it to a short path (for example `C:\PSReview`), run `Start PS Review Helper.bat`, and review one game before announcing.
+3. The workflow `Windows helper` builds `rotomreview-helper-windows.zip` and attaches it to a GitHub release. Download it on a clean Windows machine, extract it to a short path (for example `C:\RotomReview`), run `Start RotomReview Helper.bat`, and review one game before announcing.
 4. Mark the release as "latest" so `releases/latest` (the link in the review page) opens it.

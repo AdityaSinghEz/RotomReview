@@ -90,4 +90,4 @@ export const STEP_TEXT: Record<JobStep, string> = {
 };
 
 /** Where the packaged helper is downloaded: the newest release of the project on GitHub. */
-export const HELPER_DOWNLOAD_URL = 'https://github.com/AdityaSinghEz/showdown-extension/releases/latest';
+export const HELPER_DOWNLOAD_URL = 'https://github.com/AdityaSinghEz/RotomReview/releases/latest';

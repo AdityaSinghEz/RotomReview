@@ -10,7 +10,7 @@ import { defineConfig } from 'wxt';
  */
 export default defineConfig({
   manifest: {
-    name: 'PS Review',
+    name: 'RotomReview',
     // Store text: keep within 132 characters, and keep the independence statement (see docs/STORE_LISTING.md).
     description: 'Review your Pokemon Showdown Random Battles turn by turn. Independent tool, not affiliated with Pokemon Showdown or Nintendo.',
     permissions: ['storage', 'unlimitedStorage'],
