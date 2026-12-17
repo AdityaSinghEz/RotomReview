@@ -1,0 +1,127 @@
+name: Windows helper
+
+# Builds the self-contained Windows helper (ps-review-helper-windows.zip).
+# Run it by hand from the Actions tab, or push a tag such as helper-v1.0.0 to also publish a GitHub release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['helper-v*']
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: 22.12.0
+  PYTHON_VERSION: 3.12.8
+  MINGIT_VERSION: 2.47.1
+  MINGIT_TAG: v2.47.1.windows.1
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: 3.12
+
+      - name: Install dependencies and run the checks
+        shell: bash
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build the poke-engine wheel with Terastallization
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip wheel --no-deps --no-cache-dir -v "poke-engine==0.0.48" \
+            --config-settings="build-args=--features poke-engine/terastallization --no-default-features" \
+            -w wheels
+          ls -l wheels
+
+      - name: Package the helper
+        shell: bash
+        run: |
+          test -f tools/engine/model-rich.json || { echo "tools/engine/model-rich.json is missing. Commit the trained model there."; exit 1; }
+          npm run helper:build -- --out ps-review-helper
+          cp packaging/windows/*.bat packaging/windows/README.txt ps-review-helper/
+
+      - name: Add the Showdown simulator used for move names
+        shell: bash
+        run: |
+          SIM_VERSION=$(node -p "require('./package.json').devDependencies['@pkmn/sim'].replace(/^[\^~]/, '')")
+          cd ps-review-helper
+          npm init -y > /dev/null
+          npm install --omit=dev --no-audit --no-fund "@pkmn/sim@${SIM_VERSION}"
+
+      - name: Add portable Node, Python and Git
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $PWD 'ps-review-helper'
+          $runtime = Join-Path $bundle 'runtime'
+          New-Item -ItemType Directory -Force $runtime | Out-Null
+          $tmp = Join-Path $PWD 'downloads'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+
+          # Node
+          $nodeZip = Join-Path $tmp 'node.zip'
+          Invoke-WebRequest "https://nodejs.org/dist/v$env:NODE_VERSION/node-v$env:NODE_VERSION-win-x64.zip" -OutFile $nodeZip
+          Expand-Archive $nodeZip -DestinationPath $tmp
+          Move-Item (Join-Path $tmp "node-v$env:NODE_VERSION-win-x64") (Join-Path $runtime 'node')
+
+          # Python (embeddable) with poke-engine installed into its site-packages
+          $pyZip = Join-Path $tmp 'python.zip'
+          Invoke-WebRequest "https://www.python.org/ftp/python/$env:PYTHON_VERSION/python-$env:PYTHON_VERSION-embed-amd64.zip" -OutFile $pyZip
+          $py = Join-Path $runtime 'python'
+          Expand-Archive $pyZip -DestinationPath $py
+          $site = Join-Path $py 'Lib\site-packages'
+          New-Item -ItemType Directory -Force $site | Out-Null
+          python -m pip install --no-index --no-deps --target $site (Get-ChildItem wheels\*.whl).FullName
+          $pth = Get-ChildItem $py -Filter 'python*._pth' | Select-Object -First 1
+          Set-Content -Path $pth.FullName -Value @("$($pth.BaseName).zip", '.', 'Lib\site-packages', 'import site')
+
+          # Git (MinGit), used to fetch the Showdown source for each game's version
+          $gitZip = Join-Path $tmp 'mingit.zip'
+          Invoke-WebRequest "https://github.com/git-for-windows/git/releases/download/$env:MINGIT_TAG/MinGit-$env:MINGIT_VERSION-64-bit.zip" -OutFile $gitZip
+          Expand-Archive $gitZip -DestinationPath (Join-Path $runtime 'git')
+
+      - name: Smoke test the bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location ps-review-helper
+          .\runtime\node\node.exe --version
+          .\runtime\git\cmd\git.exe --version
+          .\runtime\python\python.exe -c "import poke_engine, sys; print('poke_engine ok', sys.version)"
+          .\runtime\python\python.exe tools\engine\search.py --help | Select-Object -First 5
+          $job = Start-Process -FilePath .\runtime\node\node.exe -ArgumentList 'app\helper.mjs','--python','runtime\python\python.exe','--model','data\model-rich.json','--data',"$env:RUNNER_TEMP\psdata",'--sim-root',"$env:RUNNER_TEMP\pssims" -PassThru -NoNewWindow
+          Start-Sleep -Seconds 6
+          $info = Invoke-RestMethod http://127.0.0.1:8765/info
+          $info | ConvertTo-Json
+          Stop-Process -Id $job.Id -Force
+          if (-not $info.python -or -not $info.model) { throw 'The helper does not see its Python or model.' }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path ps-review-helper -DestinationPath ps-review-helper-windows.zip -CompressionLevel Optimal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps-review-helper-windows
+          path: ps-review-helper-windows.zip
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/helper-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ps-review-helper-windows.zip
+          generate_release_notes: true
