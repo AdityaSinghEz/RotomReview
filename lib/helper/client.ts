@@ -14,7 +14,7 @@ export type FetchLike = (input: string, init?: { method?: string; headers?: Reco
 }>;
 
 /** How long to wait for the helper before treating it as not running. */
-const TIMEOUT_MS = 2500;
+const TIMEOUT_MS = 6000;
 
 export class HelperClient {
   constructor(

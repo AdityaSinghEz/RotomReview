@@ -9,6 +9,7 @@ import { loadCatalog, saveReplayId } from '../../lib/catalog/storage';
 import { accountNames, describeRecord, listForAccount, replayStatus, reviewCommand } from '../../lib/catalog/store';
 import type { CatalogRecord, GameResult } from '../../lib/catalog/types';
 import { HelperClient } from '../../lib/helper/client';
+import { afterMiss, isNewer } from '../../lib/helper/poll';
 import { HELPER_DOWNLOAD_URL, STEP_TEXT, type HelperInfo, type JobStatus } from '../../lib/helper/protocol';
 import { replayIdFromLink } from '../../lib/replay/link';
 import type { MoveReview, ReviewData, Slot } from '../../lib/review/review-data';
@@ -67,6 +68,10 @@ let selected: string | null = decodeHash();
 /** Bumped every time a game is drawn, so an answer that arrives for an earlier game is ignored. */
 let renderToken = 0;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The replay whose running review the page is following, and the answers missed in a row. */
+let following: string | null = null;
+let misses = 0;
 
 /** What the engine panel is showing. */
 type EngineView =
@@ -298,10 +303,17 @@ async function talkToHelper(record: CatalogRecord, section: HTMLElement, token: 
 
   if (status === null) {
     const info = await helper.info();
-    if (info !== null && info.currentId !== null && info.currentId !== id) draw({ kind: 'busy', currentId: info.currentId });
+    if (token !== renderToken) return;
+    if (kind === 'start' || kind === 'rerun') following = id;
+    misses += 1;
+    const next = afterMiss({ id, currentId: info?.currentId ?? null, following: following === id, misses });
+    if (next === 'retry') pollTimer = setTimeout(() => void talkToHelper(record, section, token, 'status'), POLL_MS);
+    else if (next === 'busy' && info?.currentId) draw({ kind: 'busy', currentId: info.currentId });
     else draw({ kind: 'offline' });
     return;
   }
+  misses = 0;
+  following = status.status === 'running' ? id : null;
 
   switch (status.status) {
     case 'none': {
@@ -320,6 +332,21 @@ async function talkToHelper(record: CatalogRecord, section: HTMLElement, token: 
       await saveReview(browser.storage.local, status.review);
       if (token === renderToken) await renderDetail(record);
       return;
+  }
+}
+
+/**
+ * Looks for a newer review of a game that already has a stored one: a run that finished while the
+ * page was not listening, or one that is still going. Says nothing when the helper is not running.
+ */
+async function lookForNewer(record: CatalogRecord, section: HTMLElement, token: number, stored: ReviewData): Promise<void> {
+  if (record.replayId === null) return;
+  const status = await helper.status(record.replayId);
+  if (token !== renderToken || status === null) return;
+  if (status.status === 'running') await talkToHelper(record, section, token, 'status');
+  else if (status.status === 'done' && isNewer(status.review, stored)) {
+    await saveReview(browser.storage.local, status.review);
+    if (token === renderToken) await renderDetail(record);
   }
 }
 
@@ -419,13 +446,13 @@ function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: R
     `<section class="panel board" data-slot="board" aria-label="The battle">${hasBoard ? '' : '<p class="meta">The log for this game was not saved, so there is no battle to show. The review below still works.</p>'}</section></div>` +
     '<div data-slot="controls"></div></div>' +
     '<aside class="rail"><section class="panel card" data-slot="viewer"></section>' +
-    '<section class="panel"><div class="panel-head"><h3>Turns</h3><p class="hint">Select a turn to look at it. A mark shows how the engine graded each move.</p></div><div class="turns-box" data-slot="turns"></div></section>' +
-    '<section class="panel timeline"><div class="panel-head"><h3>Win chance</h3><p class="hint">Your chance of winning at the start of each turn.</p></div>' +
+    '<section class="panel"><div class="panel-head"><h3>Turns</h3></div><div class="turns-box" data-slot="turns"></div></section>' +
+    '<section class="panel timeline"><div class="panel-head"><h3>Win chance</h3></div>' +
     '<div class="chart-wrap" data-slot="chart"></div>' +
     '<div class="legend"><span><i class="key error"></i>Your mistake or blunder</span><span><i class="key gift"></i>Opponent\'s mistake or blunder</span></div></section></aside></div>' +
-    '<div class="below">' +
+    '<details class="fold"><summary>Game summary</summary><div class="fold-body below">' +
     `<section class="panel"><div class="panel-head"><h3>Move scores</h3><p class="hint">Average out of 100 over every move the engine could grade.</p></div>${scorePanelHtml(review, slot)}</section>` +
-    `<section class="panel"><div class="panel-head"><h3>Your biggest mistakes</h3></div>${keyMomentsHtml(review, slot)}</section></div>`;
+    `<section class="panel"><div class="panel-head"><h3>Your biggest mistakes</h3></div>${keyMomentsHtml(review, slot)}</section></div></details>`;
 
   const slotBox = (name: string): HTMLElement => host.querySelector<HTMLElement>(`[data-slot="${name}"]`) as HTMLElement;
   const chartBox = slotBox('chart');
@@ -486,7 +513,11 @@ function mountReview(host: HTMLElement, review: ReviewData, slot: Slot, state: R
     barBox.innerHTML = evalBarHtml(chanceAt(review, slot, position));
     drawBoard(false);
     controlsBox.innerHTML = controlsHtml(position, review.turns.length, playing);
+    // The notes stay open while stepping, once the player has opened them.
+    const notesOpen = viewer.querySelector('details')?.open ?? false;
     viewer.innerHTML = cardHtml(review, slot, position, contextFor(position));
+    const notes = viewer.querySelector('details');
+    if (notes !== null) notes.open = notesOpen;
     turnsBox.innerHTML = moveListHtml(review, slot, position);
     const row = turnsBox.querySelector<HTMLElement>('button[aria-current="true"]');
     // Scroll the list itself, never the page, so the scene stays where it is.
@@ -735,6 +766,7 @@ async function renderDetail(record: CatalogRecord): Promise<void> {
 
   if (review !== null) {
     drawEngine(section, record, { kind: 'review', data: review, you: reviewSlot }, token);
+    void lookForNewer(record, section, token, review);
   } else if (record.replayId === null) {
     drawEngine(section, record, { kind: 'no-replay' }, token);
   } else {

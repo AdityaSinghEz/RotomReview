@@ -149,16 +149,20 @@ function luckNote(turn: ReviewTurn, you: Slot): string {
   return `Luck: ${forYou > 0 ? '+' : '-'}${n(Math.abs(forYou))} points ${forYou > 0 ? 'your way' : 'against you'} since the last turn, beyond the moves played (a crit, a miss, a roll, or something revealed).`;
 }
 
-/** One side's row: the move, its verdict, then the notes and any log line that differs. */
-function moveRow(title: string, className: string, move: MoveReview, logLines: readonly string[], costIsSaid: boolean): string {
-  const after = costIsSaid && move.after !== null ? `<p class="move-line">Win chance after this move: ${n(move.after)}%</p>` : '';
-  const notes = moveNotes(move, !costIsSaid).map((note) => `<p class="move-line">${note}</p>`).join('');
+/** The extra notes about one side's move, shown under "Details". */
+function moveDetails(title: string, move: MoveReview, costIsSaid: boolean): string {
+  const after = costIsSaid && move.after !== null ? [`Win chance after this move: ${n(move.after)}%`] : [];
+  return [...after, ...moveNotes(move, !costIsSaid)].map((note) => `<p class="move-line"><b>${escapeText(title)}:</b> ${note}</p>`).join('');
+}
+
+/** One side's row: the move, its verdict and any log line that differs. */
+function moveRow(title: string, className: string, move: MoveReview, logLines: readonly string[]): string {
   const log = logDiffers(move.label, logLines)
     ? `<p class="move-line log">The battle log shows: ${logLines.map(escapeText).join('; ')}</p>`
     : '';
   return (
     `<li class="move-row ${className} tone-${tagClass(move.tag)}"><div class="move-top"><span class="who">${escapeText(title)}</span>` +
-    `<strong class="move-name">${escapeText(move.label)}</strong>${badge(move)}</div>${after}${notes}${log}</li>`
+    `<strong class="move-name">${escapeText(move.label)}</strong>${badge(move)}</div>${log}</li>`
   );
 }
 
@@ -177,15 +181,19 @@ export function cardHtml(data: ReviewData, you: Slot, position: number, context?
   const delta = change(now, chanceOf(data.turns[index - 1], you));
   const mine = turn.sides[you];
   const luck = luckNote(turn, you);
+  const theirs = turn.sides[other(you)];
+  const details =
+    (luck === '' ? '' : `<p class="luck">${escapeText(luck)}</p>`) + moveDetails('You', mine, true) + moveDetails('Opponent', theirs, false);
   const jump = (step: string, text: string, disabled: boolean): string =>
     `<button type="button" class="link" data-step="${step}"${disabled ? ' disabled' : ''}>${escapeText(text)}</button>`;
   return (
-    `<div aria-live="polite"><div class="card-top"><span class="big-icon tone-${tagClass(mine.tag)}" aria-hidden="true">${escapeText(tagIcon(mine.tag))}</span>` +
+    `<div class="card-body" aria-live="polite"><div class="card-top"><span class="big-icon tone-${tagClass(mine.tag)}" aria-hidden="true">${escapeText(tagIcon(mine.tag))}</span>` +
     `<p class="headline tone-${tagClass(mine.tag)}">${escapeText(moveHeadline(mine))}</p>` +
-    `${delta === null ? '' : `<span class="swing ${delta.direction}" title="Change in your chance of winning since the last turn">${escapeText(delta.short)}</span>`}</div>` +
-    `<div class="evalrow"><span>Your chance of winning: ${now === null ? 'not available' : `${Math.round(now)}%`}</span>${delta === null ? '' : `<span class="delta ${delta.direction}">${escapeText(delta.text)}</span>`}</div>` +
-    (luck === '' ? '' : `<p class="luck">${escapeText(luck)}</p>`) +
-    `<ol class="moves">${moveRow('You', 'you', mine, context?.you ?? [], true)}${moveRow('Opponent', 'them', turn.sides[other(you)], context?.them ?? [], false)}</ol></div>` +
+    `${delta === null ? '' : `<span class="swing ${delta.direction}" title="${escapeText(delta.text)}">${escapeText(delta.short)}</span>`}</div>` +
+    `<div class="evalrow"><span>Your chance of winning: ${now === null ? 'not available' : `${Math.round(now)}%`}</span></div>` +
+    `<ol class="moves">${moveRow('You', 'you', mine, context?.you ?? [])}${moveRow('Opponent', 'them', theirs, context?.them ?? [])}</ol>` +
+    (details === '' ? '' : `<details class="more"><summary>Details</summary>${details}</details>`) +
+    '</div>' +
     `<div class="viewer-jump">${jump('prev-moment', '‹ Previous key moment', stepToMoment(data, you, index, -1) === null)}${jump('next-moment', 'Next key moment ›', stepToMoment(data, you, index, 1) === null)}</div>`
   );
 }
