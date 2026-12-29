@@ -13,9 +13,14 @@ poke-engine is MIT licensed. This script uses only its public Python API.
 
 import argparse
 import json
+import math
+import multiprocessing
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 
 from poke_engine import (
     Move,
@@ -111,8 +116,100 @@ MAX_REPLIES = 7
 
 
 
+# The search scores a position as sigmoid(ENGINE_SCALE * (evaluation at the leaf - evaluation where the
+# search started)). Its score therefore says how a position is expected to change, not who is ahead:
+# an even game and a three-against-one both come out near 0.5. Adding back the starting position's own
+# evaluation turns it into a win chance.
+ENGINE_SCALE = 0.0125
+
+# Win-chance logits per evaluation point. An estimate: one healthy Pokemon is about 140 points, and the
+# project's trained model gives losing one about 1.12 logits.
+WIN_SCALE = 0.008
+
+# Points for a status on a Pokemon that is still alive, as in poke-engine's evaluate.rs.
+STATUS_POINTS = {"brn": -25, "frz": -40, "slp": -25, "par": -25, "tox": -30, "psn": -10}
+STATUS_NAMES = {"burn": "brn", "freeze": "frz", "sleep": "slp", "paralyze": "par", "toxic": "tox", "poison": "psn"}
+# Abilities that make a status a help instead of a harm.
+STATUS_ABILITIES = {"guts", "marvelscale", "quickfeet"}
+BOOST_STEPS = [0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3]
+BOOST_POINTS = {
+    "attack_boost": 30,
+    "defense_boost": 15,
+    "special_attack_boost": 30,
+    "special_defense_boost": 15,
+    "speed_boost": 30,
+}
+VOLATILE_POINTS = {"leechseed": -30, "substitute": 40, "confusion": -20}
+CONDITION_POINTS = {"reflect": 20, "light_screen": 20, "aurora_veil": 40, "safeguard": 5, "tailwind": 7, "healing_wish": 30}
+
+
+def pokemon_points(mon, conditions):
+    """What one living Pokemon is worth to its side, including how much the side's hazards cost it."""
+    ability, item = mon.ability.lower(), mon.item.lower()
+    status = mon.status.lower()
+    status = STATUS_NAMES.get(status, status)
+    score = 100.0 * mon.hp / mon.maxhp
+    points = STATUS_POINTS.get(status, 0)
+    if status == "brn":
+        # A burn mostly hurts physical attackers.
+        points = 2 * 25 if ability in STATUS_ABILITIES else points * (2 if mon.attack >= mon.special_attack else 0.5)
+    elif status in ("psn", "tox"):
+        if ability == "poisonheal":
+            points = 15
+        elif ability in STATUS_ABILITIES or ability in ("toxicboost", "magicguard"):
+            points = 10
+    score += points
+    if item != "none":
+        score += 10
+    score = max(score, 0.0) + 30
+
+    if item != "heavydutyboots":
+        grounded = item == "ironball" or not (
+            "flying" in (t.lower() for t in mon.types) or ability == "levitate" or item == "airballoon"
+        )
+        if ability != "magicguard":
+            score -= 10 * conditions.stealth_rock
+            if grounded:
+                score -= 7 * (conditions.spikes + conditions.toxic_spikes)
+        if grounded:
+            score -= 25 * conditions.sticky_web
+    return score
+
+
+def side_points(side):
+    """The material, boosts and field effects of one side.
+
+    Follows poke-engine's evaluate.rs, without its penalty for having used Tera: grading already
+    charges for Tera (see TERA_COST in lib/review/engine-results.ts).
+    """
+    score = 0.0
+    for index, mon in enumerate(side.pokemon):
+        if mon.hp <= 0:
+            continue
+        score += pokemon_points(mon, side.side_conditions)
+        if index == int(side.active_index):
+            volatiles = {v.lower() for v in side.volatile_statuses}
+            score += sum(points for name, points in VOLATILE_POINTS.items() if name in volatiles)
+            for name, points in BOOST_POINTS.items():
+                boost = getattr(side, name)
+                score += math.copysign(BOOST_STEPS[min(abs(boost), 6)], boost) * points
+    for name, points in CONDITION_POINTS.items():
+        score += getattr(side.side_conditions, name) * points
+    return score
+
+
+def anchored_value(state, for_side_one, score):
+    """Turns a search score for `state` into a win chance that reflects who is already ahead."""
+    lead = side_points(state.side_one) - side_points(state.side_two)
+    if not for_side_one:
+        lead = -lead
+    score = min(max(score, 0.005), 0.995)
+    logit = WIN_SCALE * lead + math.log(score / (1 - score)) * WIN_SCALE / ENGINE_SCALE
+    return 1 / (1 + math.exp(-logit))
+
+
 def side_value(state, for_side_one, iterations, threads):
-    """A side's win score in a position, from a search of its own.
+    """A side's win chance in a position, from a search of its own.
 
     A position where one side has no Pokemon left is decided and needs no search.
     """
@@ -125,7 +222,8 @@ def side_value(state, for_side_one, iterations, threads):
     # The value of the most-visited choice, not the average over all of them: the average includes
     # every weaker choice the search tried while exploring, which pulls a good position down.
     best = max(options, key=lambda o: o.visits, default=None)
-    return best.total_score / best.visits if best is not None and best.visits else 0.5
+    score = best.total_score / best.visits if best is not None and best.visits else 0.5
+    return anchored_value(state, for_side_one, score)
 
 
 def engine_move(choice):
@@ -225,12 +323,104 @@ def payoff_matrix(state, milliseconds):
     }
 
 
+def search_row(row, args):
+    """Searches one exported position and returns its result record."""
+    try:
+        # Each side is judged from what it could see: `state` hides side two's
+        # unrevealed Tera types and `stateP2` hides side one's.
+        state = build_state(row["state"])
+        result = monte_carlo_tree_search(state, iterations=args.iterations, threads=args.threads)
+        p2_options = result.side_two
+        state_two = state
+        result_two = result
+        if "stateP2" in row:
+            state_two = build_state(row["stateP2"])
+            result_two = monte_carlo_tree_search(state_two, iterations=args.iterations, threads=args.threads)
+            p2_options = result_two.side_two
+        record = {
+            "id": row["id"],
+            "turn": row["turn"],
+            "total": result.total_visits,
+            "p1": summarize(result.side_one),
+            "p2": summarize(p2_options),
+        }
+        if args.matrix_ms > 0:
+            record["matrix"] = payoff_matrix(state, args.matrix_ms)
+        if args.q_iterations > 0:
+            played = row.get("played") or {}
+            record["q"] = {
+                "p1": q_table(state, True, result.side_one, result.side_two, played.get("p2"), args.q_iterations, args.threads),
+                "p2": q_table(state_two, False, p2_options, result_two.side_one, played.get("p1"), args.q_iterations, args.threads),
+            }
+            if "stateFull" in row:
+                # The bar uses everything in the battle, hidden Tera types included.
+                state_full = build_state(row["stateFull"])
+                result_full = monte_carlo_tree_search(state_full, iterations=args.iterations, threads=args.threads)
+                record["bar"] = {
+                    "p1": q_table(state_full, True, result_full.side_one, result_full.side_two, played.get("p2"), max(1, args.q_iterations // 2), args.threads, include_tera=True, all_replies=True, max_branches=3),
+                }
+    except BaseException as error:  # the engine reports bad input as a panic
+        record = {"id": row["id"], "turn": row["turn"], "error": str(error)[:120]}
+    return record
+
+
+def default_workers():
+    """Half of the processor's cores, between 1 and 8, so the computer stays usable during a review."""
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+def silence_stderr():
+    """Discards the long message the Rust engine prints for every position it cannot handle."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 2)
+
+
+def start_worker():
+    """Prepares a worker process, and ends it if the search that started it is cancelled."""
+    silence_stderr()
+    parent = multiprocessing.parent_process()
+
+    def watch():
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def indexed_search(job):
+    index, row, args = job
+    return index, search_row(row, args)
+
+
+def search_all(rows, args, workers):
+    """Yields (index, record) for every position, in the order they finish.
+
+    If the worker processes cannot run on this computer, the positions that are left are searched one
+    at a time in this process.
+    """
+    jobs = [(index, row, args) for index, row in enumerate(rows)]
+    finished = set()
+    if workers > 1:
+        try:
+            with ProcessPoolExecutor(workers, initializer=start_worker) as pool:
+                for future in as_completed([pool.submit(indexed_search, job) for job in jobs]):
+                    index, record = future.result()
+                    finished.add(index)
+                    yield index, record
+        except (BrokenProcessPool, OSError, ImportError):
+            pass
+    for job in jobs:
+        if job[0] not in finished:
+            yield indexed_search(job)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source")
     parser.add_argument("out")
     parser.add_argument("--iterations", type=int, default=100000)
-    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--threads", type=int, default=1, help="engine threads per position, used only with --workers 1")
+    parser.add_argument("--workers", type=int, default=0, help="positions searched at once (0 chooses from the number of cores)")
     parser.add_argument(
         "--q-iterations",
         type=int,
@@ -245,59 +435,31 @@ def main():
     )
     args = parser.parse_args()
 
-    # The Rust engine prints a long message for every position it cannot
-    # handle. Those positions are reported in the output file instead, so the
-    # message stream is discarded and our own progress goes to a saved copy.
+    # Progress goes to a saved copy of stderr, since stderr itself is discarded.
     log = os.fdopen(os.dup(2), "w")
-    devnull = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(devnull, 2)
+    silence_stderr()
+
+    with open(args.source) as src:
+        rows = [json.loads(line) for line in src if line.strip()]
+    workers = min(args.workers or default_workers(), max(1, len(rows)))
+    if workers > 1:
+        # One thread each: the positions already share the cores between them.
+        args.threads = 1
+    print(f"Searching {len(rows)} positions, {workers} at a time", file=log, flush=True)
 
     done = failed = 0
     started = time.time()
+    records = [None] * len(rows)
+    for index, record in search_all(rows, args, workers):
+        records[index] = record
+        done += 1
+        failed += "error" in record
+        print(f"{done} positions done ({failed} failed, {(time.time() - started) / done:.1f}s each)", file=log, flush=True)
+
     temp_out = f"{args.out}.{os.getpid()}.tmp"
-    with open(args.source) as src, open(temp_out, "w") as out:
-        for line in src:
-            row = json.loads(line)
-            try:
-                # Each side is judged from what it could see: `state` hides side two's
-                # unrevealed Tera types and `stateP2` hides side one's.
-                state = build_state(row["state"])
-                result = monte_carlo_tree_search(state, iterations=args.iterations, threads=args.threads)
-                p2_options = result.side_two
-                state_two = state
-                result_two = result
-                if "stateP2" in row:
-                    state_two = build_state(row["stateP2"])
-                    result_two = monte_carlo_tree_search(state_two, iterations=args.iterations, threads=args.threads)
-                    p2_options = result_two.side_two
-                record = {
-                    "id": row["id"],
-                    "turn": row["turn"],
-                    "total": result.total_visits,
-                    "p1": summarize(result.side_one),
-                    "p2": summarize(p2_options),
-                }
-                if args.matrix_ms > 0:
-                    record["matrix"] = payoff_matrix(state, args.matrix_ms)
-                if args.q_iterations > 0:
-                    played = row.get("played") or {}
-                    record["q"] = {
-                        "p1": q_table(state, True, result.side_one, result.side_two, played.get("p2"), args.q_iterations, args.threads),
-                        "p2": q_table(state_two, False, p2_options, result_two.side_one, played.get("p1"), args.q_iterations, args.threads),
-                    }
-                    if "stateFull" in row:
-                        # The bar uses everything in the battle, hidden Tera types included.
-                        state_full = build_state(row["stateFull"])
-                        result_full = monte_carlo_tree_search(state_full, iterations=args.iterations, threads=args.threads)
-                        record["bar"] = {
-                            "p1": q_table(state_full, True, result_full.side_one, result_full.side_two, played.get("p2"), max(1, args.q_iterations // 2), args.threads, include_tera=False, all_replies=True, max_branches=3),
-                        }
-            except BaseException as error:  # the engine reports bad input as a panic
-                failed += 1
-                record = {"id": row["id"], "turn": row["turn"], "error": str(error)[:120]}
+    with open(temp_out, "w") as out:
+        for record in records:
             out.write(json.dumps(record) + "\n")
-            done += 1
-            print(f"{done} positions done ({failed} failed, {(time.time() - started) / done:.1f}s each)", file=log, flush=True)
     os.replace(temp_out, args.out)
     print(f"Searched {done} positions, {failed} failed. Wrote {args.out}", file=log, flush=True)
 
